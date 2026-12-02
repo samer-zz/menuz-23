@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { Eye, QrCode, ShoppingBag, Clock, Flame, Building2 } from "lucide-react";
+import { Eye, QrCode, MousePointerClick, Clock, Flame, Building2 } from "lucide-react";
 import type { AnalyticsEvent, MenuItem, Tenant } from "@/types/database";
 
 export function AnalyticsCharts({
@@ -22,7 +22,7 @@ export function AnalyticsCharts({
     let scansToday = 0;
     let scansWeek = 0;
     let scansMonth = 0;
-    let totalOrders = 0;
+    let itemViewEvents = 0;
     const hours = new Array<number>(24).fill(0);
     const tenantScans = new Map<string, number>();
 
@@ -35,10 +35,15 @@ export function AnalyticsCharts({
         const hour = new Date(ev.created_at).getHours();
         hours[hour]++;
         tenantScans.set(ev.tenant_id, (tenantScans.get(ev.tenant_id) || 0) + 1);
-      } else if (ev.event_type === "order_submit") {
-        totalOrders++;
+      } else if (ev.event_type === "item_view") {
+        itemViewEvents++;
       }
     }
+
+    const totalItemViews = Math.max(
+      itemViewEvents,
+      items.reduce((sum, it) => sum + (it.views_count || 0), 0)
+    );
 
     const maxHour = Math.max(1, ...hours);
     const topItems = [...items]
@@ -57,7 +62,7 @@ export function AnalyticsCharts({
       scansToday,
       scansWeek,
       scansMonth,
-      totalOrders,
+      totalItemViews,
       hours,
       maxHour,
       topItems,
@@ -89,10 +94,10 @@ export function AnalyticsCharts({
             sub: "آخر 30 يوماً",
           },
           {
-            label: "الطلبات المرسلة",
-            value: stats.totalOrders,
-            icon: ShoppingBag,
-            sub: "واتساب / SMS",
+            label: "مشاهدات الأصناف",
+            value: stats.totalItemViews,
+            icon: MousePointerClick,
+            sub: "تصفح تفاصيل الأطباق",
           },
         ].map((kpi) => (
           <div key={kpi.label} className="rounded-2xl p-5 glass-panel space-y-2">

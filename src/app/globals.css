@@ -119,3 +119,14 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Pre-paint splash gate: hides immediately on repeat visits or reduced-motion */
+html[data-menuz-splash-skip="1"] .menuz-splash-gate {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menuz-splash-gate {
+    display: none !important;
+  }
+}

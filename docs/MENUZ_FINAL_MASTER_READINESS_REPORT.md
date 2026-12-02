@@ -1,4 +1,4 @@
-# MENUZ — Final Master Engineering, Security, QA & Production Readiness Report (v4.1)
+# MENUZ — Final Master Engineering, Security, QA & Production Readiness Report (v5.0)
 
 **Date:** 2026-11-20 (UTC)  
 **Branch:** `arena/296f4909-menuz-23`  
@@ -7,64 +7,45 @@
 
 ---
 
-## 1. Executive Summary of Hardening & Bug Fixes Completed
+## 1. Executive Summary — MENUZ v5.0 Upgrade
 
-Following PR #3 (`476b5f8`), a complete second-pass ground-truth engineering audit across all App Router pages, API routes, Service Worker/PWA manifests, PostgreSQL migrations/RLS policies, Web Push dispatch, Cron lifecycle, and Vercel environment settings identified and resolved the remaining lifecycle and reliability defects:
+MENUZ v5.0 upgrades the multi-tenant QR menu SaaS platform across mobile-first UX, offline-first resilience, independent multi-tenant PWA & Web Push isolation, pure local browser invoicing, and zero order/audit database bloat while preserving all existing tenants (`demo`, `indomito`, `alwaleed`), users, categories, items, offers, wallets, and security controls:
 
-1. **Cron Scheduled Notification & Partial-Retry Lifecycle (`src/app/api/cron/cleanup-notifications/route.ts`, `006`):**
-   - Stopped falsely setting `push_sent = true` when `VAPID` keys are missing (`vapid_not_configured`), when no subscribers exist (`no_subscribers`), or when push dispatch fails (`partial` / `failed`).
-   - Added `006_notification_push_delivery_tracking.sql` introducing `push_status`, `push_attempts`, `push_last_error`, `push_last_attempt_at`, `push_sent_at` on `public.notifications`, plus `public.notification_push_deliveries` (`service_role` only) for per-subscription delivery deduplication so retrying a partial failure never sends duplicate notifications to subscribers who already received it.
-   - Explicitly checked `dueErr` and `tenantsErr`, isolated push dispatch inside its own `try/catch` so push failures never block `run_maintenance_cleanup(5000)`, and added structured `scheduled_push` summary counters (`attempted`, `sent`, `partial`, `failed`, `vapid_not_configured`, `no_subscribers`, `errors`).
+1. **Mobile-First UI/UX & View Modes (`src/components/menu/public-menu-client.tsx`):**
+   - Redesigned public menu with `100dvh`, `viewport-fit=cover`, safe-area insets (`env(safe-area-inset-top/bottom)`), responsive 320px+ layout, and thumb-friendly controls.
+   - True square (`1:1`) Cards View (2 columns on phones, 3 on desktop), distinct horizontal List View with significantly larger images (`w-24 h-24 sm:w-32 sm:h-32`), and Classic View, persisted per `tenant.id`.
+   - Pre-paint welcome splash gate (zero menu flash before splash, respects `prefers-reduced-motion`, one-click skip, once per session).
+   - Removed the demo promo banner (`منيو تجريبي تفاعلي...`) while preserving `/m/demo` route and data.
+   - Compact featured carousel with faster smooth auto-scroll, instant pause on pointer/touch/hover/focus, and reliable auto-resume.
 
-2. **Web Push DNS Transient Fault Tolerance & Accurate `pushMode` (`src/lib/push-security.ts`, `src/lib/web-push-dispatch.ts`, `/api/push/send`):**
-   - Replaced boolean DNS resolution check with `verifyPublicPushEndpoint` distinguishing permanent SSRF/invalid targets (`invalid_url`, `private_ip`) from transient DNS failures (`dns_transient_error`: `SERVFAIL`, `EAI_AGAIN`, timeout, empty lookup).
-   - Transient DNS errors and `429`/`5xx`/timeouts no longer delete healthy `push_subscriptions` rows; only permanent SSRF/invalid URLs or HTTP `404`/`410` expirations remove stale subscriptions.
-   - Fixed `dispatchTenantWebPush` to return accurate `pushMode` (`web_push_sent`, `web_push_partial`, `web_push_failed`, `vapid_not_configured`, `no_subscribers`, `dispatch_error`) and updated `TenantMenuManager` toast messages accordingly.
+2. **True Offline-First Menu Layer (`src/lib/offline-store.ts`, `public/sw.js`, `src/app/offline/page.tsx`):**
+   - Stores per-tenant (`tenant.id`) menu snapshot (tenant profile, categories, items, offers, wallets, notifications) and cart state in IndexedDB (`menuz_offline_v1`) with `localStorage` fallback.
+   - Pre-warms public tenant images into tenant-isolated Cache Storage buckets (`menuz-tenant-images-v6-<slug>`) and isolates menu HTML pages (`menuz-tenant-pages-v6-<slug>`).
+   - Displays last-sync timestamp when offline and re-syncs cleanly on reconnect without overwriting the user's cart. Never caches auth, admin, dashboard, or API secrets.
 
-3. **Real Web Push Activation in Vercel (`menuz-23`):**
-   - Generated an ECDSA P-256 VAPID keypair and configured `NEXT_PUBLIC_VAPID_PUBLIC_KEY` (`plain`) and `VAPID_PRIVATE_KEY` (`sensitive` / encrypted secret) across Production, Preview, and Development alongside `VAPID_SUBJECT=mailto:admin@menuz.app`.
-   - Zero secrets or private keys are stored in Git, source files, test outputs, or documentation.
+3. **Multi-Tenant Independent PWA & Push Isolation (`/api/manifest/[slug]`, `/api/push/subscribe`, `public/sw.js`, `src/lib/web-push-dispatch.ts`):**
+   - Dynamic manifest now sets immutable `id: "/pwa/<tenant.id>"`, tenant-scoped `scope: "/m/<slug>"`, and `start_url: "/m/<slug>?source=pwa&tid=<tenant.id>"` with tenant-specific icons (`192`/`512`/`180` Apple touch) and theme colors.
+   - `GET /api/push/subscribe` verifies per-`tenant_id` subscription status instead of assuming a global browser subscription applies to all tenants.
+   - `DELETE /api/push/subscribe` deletes only `(tenant_id, endpoint)` and returns `remainingTenantsCount`, so the client calls browser `sub.unsubscribe()` only when `remainingTenantsCount === 0`.
+   - `dispatchTenantWebPush` emits tenant-isolated `tag: "menuz-tenant-<tenantId>"`, tenant icon, and click URL routing strictly to `/m/<slug>`.
 
-4. **Atomic Order Idempotency, Feedback Auth, Super Admin Order Controls & PWA Safety:**
-   - Verified `create_order_atomic(...)` (`created` / `duplicate` / `conflict` HTTP `409`), DB-computed totals, tenant-scoped active `walletId` verification, hashed `feedbackToken` (`timingSafeEqual`), and `orders.tenant_id` `ON DELETE SET NULL` history retention.
-   - Added `update_tenant_order_status` progression controls (`تأكيد` / `إكمال` / `إلغاء`) to `SuperAdminClient` Orders tab as well as `ClientDashboardClient`.
-   - Bumped `public/sw.js` cache key to `menuz-pwa-v5` with safe offline fallback `Response` if `/offline` cache entry is unavailable.
+4. **Local-Only Browser Invoices, Optional Fields & WhatsApp Transfer Proof (`src/lib/utils.ts`, `thank-you-feedback-modal.tsx`):**
+   - `handleSendOrder` generates complete local invoices (`MZ-...`, timestamp, itemized unit/line totals, delivery/pickup, cash/wallet, optional customer name, optional phone, optional transaction ref, optional notes, offline notice, unconfirmed-by-restaurant notice) and shares directly via WhatsApp (`wa.me` / `navigator.share`) or `sms:`.
+   - Optional transfer proof image stays strictly in client memory for WhatsApp sharing (via Web Share Level 2 file sharing or local download fallback), is never uploaded to Supabase Storage, and is excluded from SMS.
 
----
-
-## 2. Database Migrations & Rollback Verification (`fmdfueuezjhnwwchoock`)
-
-- **Applied Migrations:** `001` through `005` (`20261128114610_005_menuz_v4_platform_hardening`) and `006` (`notification_push_delivery_tracking`).
-- **Data Preservation Verified:** All tenant records (`tenants=3`: `demo`, `indomito`, `alwaleed`), `categories=8`, `menu_items=23`, `profiles=4`, `orders=5`, `order_feedback=1`, `notifications=1` remained intact across `006`.
-- **Live PostgreSQL Assertions Executed & Cleaned:**
-  - Verified `anon` and `authenticated` have zero privileges on `public.notification_push_deliveries` and `public.push_subscriptions`, with RLS enabled (`relrowsecurity = true`).
-  - Verified `notifications.push_status` check constraint rejects invalid states and accepts valid states.
-  - Verified `create_order_atomic` (`created` -> `duplicate` -> `conflict`) and `run_maintenance_cleanup(5000)` cleanly, deleting all temporary verification rows afterward.
+5. **Zero Server Order / Audit Persistence (`007_disable_orders_audit_and_cleanup.sql`):**
+   - Cleaned legacy rows (`orders`: 14 -> 0, `order_feedback`: 4 -> 0, `audit_logs`: 25 -> 0), revoked write privileges, and added `BEFORE INSERT` triggers blocking future accidental writes while preserving all tenants, users, categories, items, wallets, offers, notifications, and push subscriptions.
+   - `/api/orders` and `/api/feedback` return HTTP `410 Gone`; `writeAuditLog` is a no-op; `/admin` and `/dashboard` no longer query or display `orders`, `order_feedback`, or `audit_logs`.
 
 ---
 
-## 3. Verification & Test Matrix
+## 2. Verification Matrix
 
-| Check | Result | Scope / Evidence |
+| Check | Result | Notes |
 |---|---|---|
 | `npm run typecheck` | Pass | 0 TypeScript errors |
 | `npm run lint` | Pass | 0 ESLint warnings/errors |
-| `node --test tests/*.test.mjs` | Pass (18/18) | Security, Sharp, Cron contract & push error isolation, Atomic Orders + Feedback, Push SSRF/DNS transient vs permanent + partial non-duplicating retry, Scalability simulation |
-| `npm run build` | Pass | Production build clean (31 routes + Middleware) |
-| Live Local Production (`next start`) | Pass | HTTP 200 across 9 public/PWA routes, strict `X-Frame-Options: DENY` & CSP `frame-ancestors 'none'`, negative `401`/`403` route guards, 100-req concurrency-20 burst (`0` errors, `p50=20.9ms`) |
-| Live Supabase RLS/RPC Check | Pass | `006` applied, privilege revocations, `push_status` check constraint, `create_order_atomic`, `run_maintenance_cleanup(5000)` |
-
----
-
-## 4. Vercel Environment Variables (`menuz-23`)
-
-| Key | Status | Target |
-|---|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | Configured (Encrypted) | Production, Preview, Development |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Configured (Encrypted) | Production, Preview, Development |
-| `SUPABASE_SERVICE_ROLE_KEY` | Configured (Encrypted) | Production, Preview, Development |
-| `NEXT_PUBLIC_SITE_URL` | Configured (Encrypted) | Production, Preview, Development |
-| `CRON_SECRET` | Configured (Encrypted) | Production, Preview, Development |
-| `VAPID_SUBJECT` | Configured (`mailto:admin@menuz.app`) | Production, Preview, Development |
-| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Configured (Plain) | Production, Preview, Development |
-| `VAPID_PRIVATE_KEY` | Configured (Sensitive / Secret) | Production, Preview, Development |
+| `node --test tests/*.test.mjs` | Pass (22/22) | Includes v5.0 unit & contract tests (`tests/v5-platform.test.mjs`, `tests/orders-analytics.test.mjs`, `tests/security.test.mjs`, `tests/push-security.test.mjs`, `tests/cron-retention.test.mjs`, `tests/performance-scale.test.mjs`) |
+| `npm run build` | Pass | Full Next.js 15 production build |
+| Supabase `fmdfueuezjhnwwchoock` | Pass | Migration `007_disable_orders_audit_and_cleanup` applied; `tenants=3`, `profiles=4`, `categories=8`, `menu_items=23`, `offers=4`, `wallets=4`, `orders=0`, `order_feedback=0`, `audit_logs=0` |
+| Production (`https://menuz-23.vercel.app/`) | Verified post-deploy | Verified live endpoints, manifests, SW, `/api/orders` `410`, and all 3 active menus |

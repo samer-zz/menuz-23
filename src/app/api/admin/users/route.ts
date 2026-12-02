@@ -7,7 +7,6 @@ import {
   buildRateLimitKey,
   enforceRateLimit,
   verifySameOrigin,
-  writeAuditLog,
 } from "@/lib/security";
 
 async function requireSuperAdmin() {
@@ -127,19 +126,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: profileErr.message }, { status: 400 });
   }
 
-  await writeAuditLog({
-    actorId: actor.id,
-    actorEmail: actor.email ?? null,
-    action: "create_user_account",
-    targetType: "profile",
-    targetId: created.user.id,
-    details: {
-      email: parsed.data.email.toLowerCase(),
-      role: parsed.data.role,
-      tenant_id: parsed.data.tenantId ?? null,
-    },
-  });
-
   return NextResponse.json({ ok: true, userId: created.user.id });
 }
 
@@ -170,14 +156,6 @@ export async function DELETE(request: NextRequest) {
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
-
-  await writeAuditLog({
-    actorId: actor.id,
-    actorEmail: actor.email ?? null,
-    action: "delete_user_account",
-    targetType: "profile",
-    targetId: userId,
-  });
 
   return NextResponse.json({ ok: true });
 }

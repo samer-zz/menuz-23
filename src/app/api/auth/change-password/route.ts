@@ -8,7 +8,6 @@ import {
   enforceRateLimit,
   getRateLimitIdentifier,
   verifySameOrigin,
-  writeAuditLog,
 } from "@/lib/security";
 
 const schema = z.object({
@@ -102,14 +101,6 @@ export async function POST(request: NextRequest) {
     .from("profiles")
     .update({ must_change_password: false })
     .eq("id", user.id);
-
-  await writeAuditLog({
-    actorId: user.id,
-    actorEmail: user.email ?? null,
-    action: "password_changed",
-    targetType: "profile",
-    targetId: user.id,
-  });
 
   return NextResponse.json({ ok: true });
 }

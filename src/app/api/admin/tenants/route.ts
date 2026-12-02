@@ -6,7 +6,6 @@ import {
   enforceRateLimit,
   sanitizeSafeUrl,
   verifySameOrigin,
-  writeAuditLog,
 } from "@/lib/security";
 
 async function enforceAdminRateLimit(adminId: string, scope: string) {
@@ -221,19 +220,6 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  await writeAuditLog({
-    actorId: ctx.user.id,
-    actorEmail: ctx.user.email ?? null,
-    action: "create_tenant",
-    targetType: "tenant",
-    targetId: data.id,
-    details: {
-      slug: data.slug,
-      name_ar: data.name_ar,
-      seedDemoTemplate: Boolean(seedDemoTemplate),
-    },
-  });
-
   return NextResponse.json({ ok: true, tenant: data });
 }
 
@@ -290,20 +276,6 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
-  await writeAuditLog({
-    actorId: ctx.user.id,
-    actorEmail: ctx.user.email ?? null,
-    action:
-      "is_active" in updates
-        ? updates.is_active
-          ? "activate_tenant"
-          : "suspend_tenant"
-        : "update_tenant",
-    targetType: "tenant",
-    targetId: id,
-    details: updates,
-  });
-
   return NextResponse.json({ ok: true, tenant: data });
 }
 
@@ -328,14 +300,6 @@ export async function DELETE(request: NextRequest) {
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
-
-  await writeAuditLog({
-    actorId: ctx.user.id,
-    actorEmail: ctx.user.email ?? null,
-    action: "delete_tenant",
-    targetType: "tenant",
-    targetId: id,
-  });
 
   return NextResponse.json({ ok: true });
 }

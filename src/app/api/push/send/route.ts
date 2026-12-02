@@ -6,7 +6,6 @@ import {
   buildRateLimitKey,
   enforceRateLimit,
   verifySameOrigin,
-  writeAuditLog,
 } from "@/lib/security";
 import {
   dispatchTenantWebPush,
@@ -183,19 +182,6 @@ export async function POST(request: NextRequest) {
       pushResult.pushMode = "dispatch_error";
     }
   }
-
-  await writeAuditLog({
-    actorId: user.id,
-    actorEmail: profile.email,
-    action: "send_tenant_notification",
-    targetType: "notification",
-    targetId: notification.id,
-    details: {
-      tenant_id: tenantId,
-      scheduled_for: scheduledIso,
-      ...pushResult,
-    },
-  });
 
   return NextResponse.json({
     ok: true,
