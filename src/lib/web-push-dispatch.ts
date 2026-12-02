@@ -173,13 +173,17 @@ export async function dispatchTenantWebPush(params: {
       webPush.default.sendNotification(sub, payloadStr, opts);
   }
 
+  const safeSlug = tenantSlug ? encodeURIComponent(tenantSlug) : null;
   const payload = JSON.stringify({
+    tenantId,
+    tenantSlug: tenantSlug || null,
     title: `${tenantName || "مينوز"} — ${title}`,
     body,
-    icon: tenantSlug
-      ? `/api/manifest/${tenantSlug}/icon?size=192`
+    icon: safeSlug
+      ? `/api/manifest/${safeSlug}/icon?size=192`
       : "/icons/icon-192.png",
-    url: tenantSlug ? `/m/${tenantSlug}` : "/",
+    tag: `menuz-tenant-${tenantId}`,
+    url: safeSlug ? `/m/${safeSlug}` : "/",
   });
 
   let pushSent = 0;

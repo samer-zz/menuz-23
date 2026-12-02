@@ -12,6 +12,18 @@ import {
   resolveAndVerifyPublicPushEndpoint,
 } from "@/lib/push-security";
 
+const statusQuerySchema = z.object({
+  tenantId: z.string().uuid(),
+  endpoint: z
+    .string()
+    .trim()
+    .url()
+    .max(600)
+    .refine((u) => isAllowedPushEndpointUrl(u), {
+      message: "رابط خدمة الإشعارات غير مدعوم",
+    }),
+});
+
 const subscribeSchema = z.object({
   tenantId: z.string().uuid(),
   subscription: z.object({
@@ -41,6 +53,59 @@ const unsubscribeSchema = z.object({
       message: "رابط الاشتراك غير صالح",
     }),
 });
+
+/**
+ * Checks whether the current browser endpoint is subscribed to THIS specific tenant_id.
+ * Never leaks subscriptions belonging to other tenants.
+ */
+export async function GET(request: NextRequest) {
+  const ident = getRateLimitIdentifier(request);
+  const rl = await enforceRateLimit(
+    buildRateLimitKey("push-status", ident),
+    60,
+    600
+  );
+  if (rl.status === "rate_limited") {
+    return NextResponse.json(
+      { error: "تم تجاوز الحد المسموح" },
+      { status: 429 }
+    );
+  }
+  if (rl.status === "unavailable") {
+    return NextResponse.json(
+      { error: "خدمة التحقق الأمني غير متاحة مؤقتاً" },
+      { status: 503 }
+    );
+  }
+
+  const parsed = statusQuerySchema.safeParse({
+    tenantId: request.nextUrl.searchParams.get("tenantId") ?? "",
+    endpoint: request.nextUrl.searchParams.get("endpoint") ?? "",
+  });
+
+  if (!parsed.success) {
+    return NextResponse.json({ ok: true, subscribed: false }, { status: 200 });
+  }
+
+  try {
+    const admin = createAdminSupabase();
+    const { data: row } = await admin
+      .from("push_subscriptions")
+      .select("id")
+      .eq("tenant_id", parsed.data.tenantId)
+      .eq("endpoint", parsed.data.endpoint)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    return NextResponse.json({
+      ok: true,
+      tenantId: parsed.data.tenantId,
+      subscribed: Boolean(row),
+    });
+  } catch {
+    return NextResponse.json({ ok: true, subscribed: false }, { status: 200 });
+  }
+}
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
@@ -120,7 +185,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ ok: true, stored: "database" });
+    return NextResponse.json({
+      ok: true,
+      tenantId: tenant.id,
+      stored: "database",
+    });
   } catch {
     return NextResponse.json(
       { error: "تعذر حفظ اشتراك الإشعارات" },
@@ -174,7 +243,18 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ ok: true });
+    // Check whether other tenants still rely on this same browser push endpoint
+    const { count } = await admin
+      .from("push_subscriptions")
+      .select("id", { count: "exact", head: true })
+      .eq("endpoint", parsed.data.endpoint)
+      .eq("is_active", true);
+
+    return NextResponse.json({
+      ok: true,
+      tenantId: parsed.data.tenantId,
+      remainingTenantsCount: count ?? 0,
+    });
   } catch {
     return NextResponse.json(
       { error: "تعذر إلغاء اشتراك الإشعارات" },

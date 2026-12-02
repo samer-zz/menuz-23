@@ -6,7 +6,6 @@ import type {
   Category,
   MenuItem,
   Offer,
-  OrderRecord,
   Profile,
   Tenant,
   TenantNotification,
@@ -43,7 +42,6 @@ export default async function DashboardPage() {
   let wallets: Wallet[] = [];
   let notifications: TenantNotification[] = [];
   let events: AnalyticsEvent[] = [];
-  let orders: OrderRecord[] = [];
 
   if (profile.tenant_id) {
     const [tRes, cRes, iRes, oRes, wRes, nRes, eRes] = await Promise.all([
@@ -97,18 +95,6 @@ export default async function DashboardPage() {
     wallets = (wRes.data as Wallet[]) ?? [];
     notifications = (nRes.data as TenantNotification[]) ?? [];
     events = (eRes.data as AnalyticsEvent[]) ?? [];
-
-    try {
-      const { data: ordersData } = await supabase
-        .from("orders")
-        .select("*")
-        .eq("tenant_id", profile.tenant_id)
-        .order("created_at", { ascending: false })
-        .limit(150);
-      if (ordersData) orders = ordersData as OrderRecord[];
-    } catch {
-      orders = [];
-    }
   }
 
   return (
@@ -121,7 +107,6 @@ export default async function DashboardPage() {
       wallets={wallets}
       notifications={notifications}
       events={events}
-      orders={orders}
     />
   );
 }

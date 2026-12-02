@@ -49,8 +49,24 @@ export async function generateMetadata({
     title,
     description,
     manifest: `/api/manifest/${tenant.slug}`,
+    appleWebApp: {
+      capable: true,
+      title: tenant.name_ar,
+      statusBarStyle: "black-translucent",
+    },
     icons: {
-      icon: `/api/manifest/${tenant.slug}/icon?size=192`,
+      icon: [
+        {
+          url: `/api/manifest/${tenant.slug}/icon?size=192`,
+          sizes: "192x192",
+          type: "image/png",
+        },
+        {
+          url: `/api/manifest/${tenant.slug}/icon?size=512`,
+          sizes: "512x512",
+          type: "image/png",
+        },
+      ],
       apple: `/api/manifest/${tenant.slug}/icon?size=180`,
     },
     openGraph: {

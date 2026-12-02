@@ -6,17 +6,18 @@ import {
   CheckCircle2,
   ExternalLink,
   RotateCcw,
-  Send,
-  Sparkles,
+  Copy,
+  Check,
+  Download,
+  AlertCircle,
+  MessageSquareText,
 } from "lucide-react";
 import { MenuzLogo } from "@/components/ui/brand-logo";
-import { cn, formatPrice } from "@/lib/utils";
+import { formatPrice } from "@/lib/utils";
 import type { ResolvedTenantTheme } from "@/lib/theme-colors";
 
 export interface CompletedOrderSummary {
-  orderId: string | null;
-  orderNumber: string;
-  feedbackToken?: string;
+  invoiceRef: string;
   items: Array<{
     name: string;
     quantity: number;
@@ -25,20 +26,17 @@ export interface CompletedOrderSummary {
   }>;
   computedTotal: number;
   currency: string;
-  externalUrl: string;
+  invoiceText: string;
+  whatsappUrl: string;
+  smsUrl: string;
   channel: "whatsapp" | "sms";
+  hasProofFile?: boolean;
+  proofDownloadUrl?: string | null;
+  proofFileName?: string | null;
+  sharedWithWebShare?: boolean;
 }
 
-const RATING_FACES = [
-  { value: 1, emoji: "😞", label: "سيئة" },
-  { value: 2, emoji: "😕", label: "مقبولة" },
-  { value: 3, emoji: "🙂", label: "جيدة" },
-  { value: 4, emoji: "😊", label: "ممتازة" },
-  { value: 5, emoji: "🤩", label: "رائعة" },
-];
-
 export function ThankYouFeedbackModal({
-  tenantId,
   tenantName,
   themeColors,
   summary,
@@ -46,7 +44,6 @@ export function ThankYouFeedbackModal({
   onRestoreOrder,
   onToast,
 }: {
-  tenantId: string;
   tenantName: string;
   themeColors: ResolvedTenantTheme;
   summary: CompletedOrderSummary;
@@ -54,39 +51,16 @@ export function ThankYouFeedbackModal({
   onRestoreOrder: () => void;
   onToast: (msg: string, type?: "success" | "error" | "info") => void;
 }) {
-  const [rating, setRating] = useState<number | null>(null);
-  const [comment, setComment] = useState("");
-  const [sendingFeedback, setSendingFeedback] = useState(false);
-  const [feedbackSent, setFeedbackSent] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  const submitFeedback = async () => {
-    if (!rating || sendingFeedback || !summary.orderId || !summary.feedbackToken) {
-      return;
-    }
-    setSendingFeedback(true);
+  const handleCopyInvoice = async () => {
     try {
-      const res = await fetch("/api/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId,
-          orderId: summary.orderId,
-          feedbackToken: summary.feedbackToken,
-          rating,
-          comment: comment.trim(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setFeedbackSent(true);
-        onToast("شكراً لمشاركتنا رأيك!", "success");
-      } else {
-        onToast(data.error || "تعذر إرسال التقييم حالياً", "error");
-      }
+      await navigator.clipboard.writeText(summary.invoiceText);
+      setCopied(true);
+      onToast("تم نسخ نص الفاتورة بنجاح", "success");
+      setTimeout(() => setCopied(false), 2000);
     } catch {
-      onToast("تعذر الاتصال لإرسال التقييم", "error");
-    } finally {
-      setSendingFeedback(false);
+      onToast("تعذر النسخ التلقائي", "error");
     }
   };
 
@@ -101,7 +75,7 @@ export function ThankYouFeedbackModal({
         initial={{ y: 40, opacity: 0, scale: 0.96 }}
         animate={{ y: 0, opacity: 1, scale: 1 }}
         exit={{ y: 40, opacity: 0, scale: 0.96 }}
-        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-6 sm:p-7 shadow-2xl border max-h-[92vh] overflow-y-auto space-y-5"
+        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-5 sm:p-7 pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-2xl border max-h-[92dvh] overflow-y-auto space-y-4"
         style={{
           backgroundColor: themeColors.card,
           color: themeColors.text,
@@ -109,7 +83,7 @@ export function ThankYouFeedbackModal({
         }}
       >
         <div className="flex items-center justify-between">
-          <MenuzLogo height={34} />
+          <MenuzLogo height={32} />
           <span
             className="text-xs font-mono font-bold px-3 py-1 rounded-full"
             style={{
@@ -117,30 +91,50 @@ export function ThankYouFeedbackModal({
               color: themeColors.accent,
             }}
           >
-            #{summary.orderNumber}
+            #{summary.invoiceRef}
           </span>
         </div>
 
-        {/* Thank-you hero */}
-        <div className="text-center space-y-2 py-2">
+        {/* Hero */}
+        <div className="text-center space-y-1.5 py-1">
           <div
-            className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center shadow-lg"
+            className="w-12 h-12 mx-auto rounded-2xl flex items-center justify-center shadow-lg"
             style={{
               backgroundColor: themeColors.accent,
               color: themeColors.buttonText,
             }}
           >
-            <CheckCircle2 className="w-8 h-8" />
+            <CheckCircle2 className="w-7 h-7" />
           </div>
-          <h2 className="font-display text-2xl sm:text-3xl font-black">
-            بالعافية عليكم! 🍽️
+          <h2 className="font-display text-xl sm:text-2xl font-black">
+            تم تجهيز الفاتورة المحلية! 🧾
           </h2>
           <p className="text-xs sm:text-sm" style={{ color: themeColors.mutedText }}>
-            تم تجهيز طلبك لدى <strong>{tenantName}</strong> بنجاح وتفريغ السلة.
+            أُنشئت الفاتورة على جهازك لـ <strong>{tenantName}</strong> دون تخزينها
+            على خوادمنا.
           </p>
         </div>
 
-        {/* Order Summary */}
+        {/* Honest local invoice notice */}
+        <div
+          className="rounded-2xl p-3 border flex items-start gap-2 text-xs"
+          style={{
+            backgroundColor: themeColors.surface,
+            borderColor: themeColors.border,
+            color: themeColors.mutedText,
+          }}
+        >
+          <AlertCircle
+            className="w-4 h-4 shrink-0 mt-0.5"
+            style={{ color: themeColors.accent }}
+          />
+          <span>
+            هذه فاتورة محلية غير مؤكدة من المطعم حتى يتم استلام رسالتك والرد
+            عليك عبر واتساب أو الرسائل القصيرة.
+          </span>
+        </div>
+
+        {/* Summary */}
         <div
           className="rounded-2xl p-4 border space-y-2 text-xs"
           style={{
@@ -148,8 +142,11 @@ export function ThankYouFeedbackModal({
             borderColor: themeColors.border,
           }}
         >
-          <div className="flex items-center justify-between font-bold pb-1 border-b" style={{ borderColor: themeColors.border }}>
-            <span>ملخص الطلب</span>
+          <div
+            className="flex items-center justify-between font-bold pb-1.5 border-b"
+            style={{ borderColor: themeColors.border }}
+          >
+            <span>ملخص الأصناف</span>
             <span style={{ color: themeColors.accent }}>
               {formatPrice(summary.computedTotal, summary.currency)}
             </span>
@@ -166,25 +163,72 @@ export function ThankYouFeedbackModal({
           ))}
         </div>
 
-        {/* Re-open WhatsApp / SMS + Restore Order */}
-        <div className="flex flex-wrap gap-2">
+        {/* Optional proof download hint if Web Share files wasn't used */}
+        {summary.hasProofFile &&
+          summary.proofDownloadUrl &&
+          !summary.sharedWithWebShare && (
+            <div
+              className="rounded-2xl p-3 border flex items-center justify-between gap-2 text-xs"
+              style={{
+                backgroundColor: themeColors.accentSoft,
+                borderColor: themeColors.accent,
+              }}
+            >
+              <span className="font-bold">
+                لإرفاق صورة إثبات التحويل داخل واتساب، نزّلها ثم أرفقها بالمحادثة:
+              </span>
+              <a
+                href={summary.proofDownloadUrl}
+                download={summary.proofFileName || "transfer-proof.jpg"}
+                className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-extrabold"
+                style={{
+                  backgroundColor: themeColors.accent,
+                  color: themeColors.buttonText,
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تنزيل الإثبات</span>
+              </a>
+            </div>
+          )}
+
+        {/* Sharing & utility actions */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <a
-            href={summary.externalUrl}
+            href={summary.whatsappUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 min-w-[160px] rounded-xl py-2.5 px-3 text-xs font-bold flex items-center justify-center gap-1.5 border transition"
-            style={{
-              borderColor: themeColors.accent,
-              color: themeColors.accent,
-            }}
+            className="rounded-xl py-2.5 px-3 text-xs font-extrabold flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white transition"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>
-              {summary.channel === "whatsapp"
-                ? "فتح الفاتورة في واتساب"
-                : "فتح الفاتورة في الرسائل"}
-            </span>
+            <span>فتح الفاتورة في واتساب</span>
           </a>
+
+          <a
+            href={summary.smsUrl}
+            className="rounded-xl py-2.5 px-3 text-xs font-bold flex items-center justify-center gap-1.5 border transition"
+            style={{ borderColor: themeColors.border }}
+          >
+            <MessageSquareText
+              className="w-3.5 h-3.5"
+              style={{ color: themeColors.accent }}
+            />
+            <span>إرسال نصي عبر SMS</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={handleCopyInvoice}
+            className="rounded-xl py-2.5 px-3 text-xs font-bold flex items-center justify-center gap-1.5 border transition"
+            style={{ borderColor: themeColors.border }}
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" style={{ color: themeColors.accent }} />
+            )}
+            <span>{copied ? "تم نسخ الفاتورة" : "نسخ نص الفاتورة"}</span>
+          </button>
 
           <button
             type="button"
@@ -196,85 +240,6 @@ export function ThankYouFeedbackModal({
             <span>استعادة للسلة</span>
           </button>
         </div>
-
-        {/* Optional Experience Rating (Admin-only, never shown to tenant) */}
-        {summary.orderId && summary.feedbackToken && (
-        <div
-          className="rounded-2xl p-4 border space-y-3"
-          style={{
-            backgroundColor: themeColors.surface,
-            borderColor: themeColors.border,
-          }}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" style={{ color: themeColors.accent }} />
-              <span>كيف كانت تجربة الطلب؟ (اختياري)</span>
-            </span>
-          </div>
-
-          {feedbackSent ? (
-            <p className="text-xs font-bold text-emerald-500 text-center py-2">
-              ✓ شكراً لتقييمك! مساهمتك تساعدنا في تطوير الخدمة.
-            </p>
-          ) : (
-            <>
-              <div className="grid grid-cols-5 gap-1.5">
-                {RATING_FACES.map((face) => {
-                  const selected = rating === face.value;
-                  return (
-                    <button
-                      key={face.value}
-                      type="button"
-                      onClick={() => setRating(face.value)}
-                      className={cn(
-                        "rounded-xl py-2 px-1 flex flex-col items-center gap-1 border text-[11px] font-bold transition",
-                        selected ? "scale-105 shadow-md" : "opacity-80 hover:opacity-100"
-                      )}
-                      style={{
-                        borderColor: selected ? themeColors.accent : themeColors.border,
-                        backgroundColor: selected
-                          ? themeColors.accentSoft
-                          : "transparent",
-                      }}
-                    >
-                      <span className="text-xl leading-none">{face.emoji}</span>
-                      <span>{face.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {rating !== null && (
-                <div className="space-y-2 pt-1">
-                  <textarea
-                    rows={2}
-                    maxLength={400}
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                    placeholder="ملاحظة قصيرة لإدارة منصة مينوز (اختياري)..."
-                    className="w-full rounded-xl p-2.5 text-xs border bg-transparent focus:outline-none"
-                    style={{ borderColor: themeColors.border }}
-                  />
-                  <button
-                    type="button"
-                    disabled={sendingFeedback}
-                    onClick={submitFeedback}
-                    className="w-full rounded-xl py-2 text-xs font-extrabold flex items-center justify-center gap-1.5 transition disabled:opacity-60"
-                    style={{
-                      backgroundColor: themeColors.accent,
-                      color: themeColors.buttonText,
-                    }}
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{sendingFeedback ? "جاري الإرسال..." : "إرسال التقييم"}</span>
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-        )}
 
         <button
           type="button"

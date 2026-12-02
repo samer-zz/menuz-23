@@ -17,7 +17,7 @@ export function formatPrice(amount: number, currency = "ر.ي"): string {
   return `${formatted} ${currency}`;
 }
 
-export function formatArabicDate(dateStr: string): string {
+export function formatArabicDate(dateStr: string | number): string {
   try {
     return new Intl.DateTimeFormat("ar-YE", {
       year: "numeric",
@@ -27,7 +27,7 @@ export function formatArabicDate(dateStr: string): string {
       minute: "2-digit",
     }).format(new Date(dateStr));
   } catch {
-    return dateStr;
+    return String(dateStr);
   }
 }
 
@@ -64,14 +64,16 @@ export function normalizePhoneForWhatsApp(raw: string | null | undefined): strin
 export interface CartOrderPayload {
   tenantName: string;
   currency: string;
+  invoiceRef?: string;
+  createdAt?: string | number;
   items: Array<{
     name: string;
     quantity: number;
     price: number;
   }>;
   total: number;
-  customerName: string;
-  customerPhone: string;
+  customerName?: string;
+  customerPhone?: string;
   orderType: "delivery" | "pickup";
   deliveryAddress?: string;
   paymentMethod: "cash" | "wallet";
@@ -79,37 +81,68 @@ export interface CartOrderPayload {
   walletAccount?: string;
   transactionRef?: string;
   notes?: string;
+  isOffline?: boolean;
+  hasAttachedProof?: boolean;
 }
 
+export function generateLocalInvoiceRef(): string {
+  const ts = Date.now().toString(36).toUpperCase().slice(-5);
+  const rand = Math.random().toString(36).toUpperCase().slice(2, 6);
+  return `MZ-${ts}-${rand}`;
+}
+
+/**
+ * Generates a pure client-side invoice message ready for WhatsApp or SMS.
+ * Never persisted on MENUZ servers or sent to analytics.
+ */
 export function formatInvoiceMessage(payload: CartOrderPayload): string {
-  const lines: string[] = [
-    `🧾 *طلب جديد من منيو ${payload.tenantName}*`,
-    `━━━━━━━━━━━━━━━━━━`,
-    ...payload.items.map(
-      (it, i) =>
-        `${i + 1}. ${it.name} × ${it.quantity} = ${formatPrice(
-          it.price * it.quantity,
-          payload.currency
-        )}`
-    ),
+  const timestamp = formatArabicDate(payload.createdAt || Date.now());
+  const lines: string[] = [`🧾 *فاتورة طلب — ${payload.tenantName}*`];
+
+  if (payload.invoiceRef) {
+    lines.push(`🔖 *رقم مرجعي محلي:* ${payload.invoiceRef}`);
+  }
+  lines.push(`🕒 *التاريخ والوقت:* ${timestamp}`);
+  lines.push(`━━━━━━━━━━━━━━━━━━`);
+
+  payload.items.forEach((it, i) => {
+    const unit = formatPrice(it.price, payload.currency);
+    const sub = formatPrice(it.price * it.quantity, payload.currency);
+    lines.push(`${i + 1}. ${it.name} × ${it.quantity} (${unit}) = ${sub}`);
+  });
+
+  lines.push(
     `━━━━━━━━━━━━━━━━━━`,
     `💰 *الإجمالي:* ${formatPrice(payload.total, payload.currency)}`,
-    `👤 *العميل:* ${payload.customerName}`,
-    `📱 *الجوال:* ${payload.customerPhone}`,
     `🚚 *نوع الطلب:* ${
       payload.orderType === "delivery" ? "توصيل للموقع" : "استلام من الفرع"
-    }`,
-  ];
+    }`
+  );
 
-  if (payload.orderType === "delivery" && payload.deliveryAddress) {
-    lines.push(`📍 *العنوان:* ${payload.deliveryAddress}`);
+  if (payload.orderType === "delivery" && payload.deliveryAddress?.trim()) {
+    lines.push(`📍 *العنوان:* ${payload.deliveryAddress.trim()}`);
+  }
+
+  if (payload.customerName?.trim()) {
+    lines.push(`👤 *العميل:* ${payload.customerName.trim()}`);
+  }
+  if (payload.customerPhone?.trim()) {
+    lines.push(`📱 *الجوال:* ${payload.customerPhone.trim()}`);
   }
 
   if (payload.paymentMethod === "wallet") {
     lines.push(
-      `💳 *الدفع:* محفظة إلكترونية (${payload.walletName || "محفظة"})`,
-      `🔢 *رقم العملية:* ${payload.transactionRef || "-"}`
+      `💳 *الدفع:* محفظة إلكترونية (${payload.walletName || "محفظة"})`
     );
+    if (payload.walletAccount?.trim()) {
+      lines.push(`🏦 *حساب التحويل:* ${payload.walletAccount.trim()}`);
+    }
+    if (payload.transactionRef?.trim()) {
+      lines.push(`🔢 *رقم العملية المرجعي:* ${payload.transactionRef.trim()}`);
+    }
+    if (payload.hasAttachedProof) {
+      lines.push(`📎 *إثبات التحويل:* مرفق صورة الإشعار`);
+    }
   } else {
     lines.push(`💵 *الدفع:* نقداً عند الاستلام`);
   }
@@ -118,7 +151,17 @@ export function formatInvoiceMessage(payload: CartOrderPayload): string {
     lines.push(`📝 *ملاحظات:* ${payload.notes.trim()}`);
   }
 
-  lines.push(`━━━━━━━━━━━━━━━━━━`, `⚡ تم الطلب عبر منصة مينوز | MENUZ`);
+  lines.push(`━━━━━━━━━━━━━━━━━━`);
+  lines.push(
+    `⚠️ *تنبيه:* فاتورة محلية من جهازك — غير مؤكدة من المطعم حتى يتم استلامها والرد عليك.`
+  );
+  if (payload.isOffline) {
+    lines.push(
+      `📡 أُنشئت أثناء عدم الاتصال — يُرجى إرسالها فور توفر الشبكة.`
+    );
+  }
+  lines.push(`⚡ منصة مينوز | MENUZ`);
+
   return lines.join("\n");
 }
 

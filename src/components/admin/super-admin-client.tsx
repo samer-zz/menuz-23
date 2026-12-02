@@ -24,11 +24,8 @@ import {
   AlertTriangle,
   Sun,
   Moon,
-  FileText,
   FlaskConical,
   Search,
-  ShoppingBag,
-  Sparkles,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -42,16 +39,13 @@ import { AnalyticsCharts } from "@/components/dashboard/analytics-charts";
 import { PasswordChangeCard } from "@/components/dashboard/password-change-card";
 import { QrGeneratorModal } from "@/components/dashboard/qr-generator-modal";
 import { TenantMenuManager } from "@/components/dashboard/tenant-menu-manager";
-import { cn, formatArabicDate, formatPrice } from "@/lib/utils";
+import { cn, formatArabicDate } from "@/lib/utils";
 import type {
   AnalyticsEvent,
-  AuditLog,
   Category,
   ContactMessage,
   MenuItem,
   Offer,
-  OrderFeedback,
-  OrderRecord,
   Profile,
   Tenant,
   TenantNotification,
@@ -61,11 +55,8 @@ import type {
 type AdminTab =
   | "overview"
   | "tenants"
-  | "orders"
-  | "feedbacks"
   | "accounts"
   | "messages"
-  | "audit"
   | "security";
 
 export function SuperAdminClient({
@@ -78,10 +69,7 @@ export function SuperAdminClient({
   wallets: initialWallets = [],
   notifications: initialNotifications = [],
   events,
-  auditLogs,
   messages: initialMessages,
-  orders: initialOrders = [],
-  feedbacks = [],
 }: {
   profile: Profile;
   tenants: Tenant[];
@@ -92,10 +80,7 @@ export function SuperAdminClient({
   wallets?: Wallet[];
   notifications?: TenantNotification[];
   events: AnalyticsEvent[];
-  auditLogs: AuditLog[];
   messages: ContactMessage[];
-  orders?: OrderRecord[];
-  feedbacks?: OrderFeedback[];
 }) {
   const router = useRouter();
   const { theme, toggleTheme, toast } = useApp();
@@ -105,7 +90,6 @@ export function SuperAdminClient({
   const [tenants, setTenants] = useState<Tenant[]>(initialTenants);
   const [profiles, setProfiles] = useState<Profile[]>(initialProfiles);
   const [messages, setMessages] = useState<ContactMessage[]>(initialMessages);
-  const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
   const [mustChange, setMustChange] = useState(profile.must_change_password);
   const [qrTenant, setQrTenant] = useState<Tenant | null>(null);
   const [managingTenant, setManagingTenant] = useState<Tenant | null>(null);
@@ -330,24 +314,6 @@ export function SuperAdminClient({
     }
   };
 
-  const updateOrderStatus = async (
-    orderId: string,
-    newStatus: "confirmed" | "completed" | "cancelled"
-  ) => {
-    const { data, error } = await supabase.rpc("update_tenant_order_status", {
-      p_order_id: orderId,
-      p_new_status: newStatus,
-    });
-    if (error || !data) {
-      toast(error?.message || "تعذر تحديث حالة الطلب", "error");
-      return;
-    }
-    setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
-    );
-    toast("تم تحديث حالة الطلب", "success");
-  };
-
   const toggleTenantActive = async (t: Tenant) => {
     const res = await fetch("/api/admin/tenants", {
       method: "PATCH",
@@ -495,11 +461,8 @@ export function SuperAdminClient({
             [
               { key: "overview", label: "الإحصائيات والمقارنة", icon: BarChart3 },
               { key: "tenants", label: `الجهات (${tenants.length})`, icon: Building2 },
-              { key: "orders", label: `الطلبات المسجلة (${orders.length})`, icon: ShoppingBag },
-              { key: "feedbacks", label: `تقييمات التجربة (${feedbacks.length})`, icon: Sparkles },
               { key: "accounts", label: `الحسابات (${profiles.length})`, icon: Users },
               { key: "messages", label: `رسائل التواصل (${messages.length})`, icon: MessageSquare },
-              { key: "audit", label: "سجل التدقيق", icon: FileText },
               { key: "security", label: "حسابي", icon: KeyRound },
             ] as const
           ).map((t) => (
@@ -982,230 +945,6 @@ export function SuperAdminClient({
                 </div>
               ))
             )}
-          </div>
-        )}
-
-        {/* RECORDED ORDERS (Server-Verified Totals) */}
-        {tab === "orders" && (
-          <div className="space-y-4">
-            <h2 className="text-xl font-black">
-              سجل الطلبات الموثّقة خادمياً ({orders.length})
-            </h2>
-            {orders.length === 0 ? (
-              <div className="rounded-3xl p-10 text-center glass-panel text-slate-400">
-                لا توجد طلبات مسجلة في جدول الطلبات بعد.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {orders.map((ord) => {
-                  const t = tenants.find((x) => x.id === ord.tenant_id);
-                  return (
-                    <div
-                      key={ord.id}
-                      className="rounded-2xl p-4 glass-panel flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-black text-brand-orange">
-                            #{ord.order_number}
-                          </span>
-                          {(t?.name_ar || ord.tenant_name_snapshot) && (
-                            <span className="text-xs px-2 py-0.5 rounded-full bg-brand-orange/15 text-brand-orange font-bold">
-                              {t?.name_ar || ord.tenant_name_snapshot}
-                            </span>
-                          )}
-                          <span className="text-xs px-2 py-0.5 rounded-full bg-white/10 font-bold">
-                            {ord.order_type === "delivery" ? "توصيل" : "استلام"}
-                          </span>
-                          <span
-                            className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${
-                              ord.status === "completed"
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : ord.status === "confirmed"
-                                  ? "bg-sky-500/20 text-sky-300"
-                                  : ord.status === "cancelled"
-                                    ? "bg-rose-500/20 text-rose-300"
-                                    : "bg-amber-500/20 text-amber-300"
-                            }`}
-                          >
-                            {ord.status === "completed"
-                              ? "مكتمل"
-                              : ord.status === "confirmed"
-                                ? "مؤكد"
-                                : ord.status === "cancelled"
-                                  ? "ملغي"
-                                  : "مرسل"}
-                          </span>
-                        </div>
-                        <p className="text-sm font-bold">
-                          {ord.customer_name || "زائر بدون اسم"}{" "}
-                          {ord.customer_phone ? `• ${ord.customer_phone}` : ""}
-                        </p>
-                        <p className="text-xs text-slate-400">
-                          {Array.isArray(ord.items_snapshot)
-                            ? ord.items_snapshot
-                                .map((s) => `${s.name} × ${s.quantity}`)
-                                .join("، ")
-                            : ""}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {formatArabicDate(ord.created_at)}
-                        </p>
-                      </div>
-                      <div className="text-left shrink-0 space-y-1.5">
-                        <p className="font-black text-base text-brand-orange">
-                          {formatPrice(ord.computed_total, ord.currency)}
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          {ord.channel} •{" "}
-                          {ord.payment_method === "wallet" ? "محفظة" : "نقداً"}
-                        </p>
-                        {(ord.status === "sent" || ord.status === "confirmed") && (
-                          <div className="flex flex-wrap gap-1 justify-end pt-1">
-                            {ord.status === "sent" && (
-                              <button
-                                type="button"
-                                onClick={() => updateOrderStatus(ord.id, "confirmed")}
-                                className="px-2 py-1 rounded-lg text-[11px] font-bold bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
-                              >
-                                تأكيد
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => updateOrderStatus(ord.id, "completed")}
-                              className="px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                            >
-                              إكمال
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateOrderStatus(ord.id, "cancelled")}
-                              className="px-2 py-1 rounded-lg text-[11px] font-bold bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
-                            >
-                              إلغاء
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* SUPER-ADMIN-ONLY CUSTOMER EXPERIENCE FEEDBACK */}
-        {tab === "feedbacks" && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-black flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-brand-orange" />
-                  <span>تقييمات تجربة العملاء (حصرية لإدارة المنصة)</span>
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  هذا القسم معزول كلياً عن لوحات تحكم المطاعم والمقاهي ولا يظهر إلا
-                  لمدير النظام.
-                </p>
-              </div>
-              {feedbacks.length > 0 && (
-                <div className="px-4 py-2 rounded-2xl glass-panel text-xs font-extrabold text-brand-orange">
-                  المتوسط العام:{" "}
-                  {(
-                    feedbacks.reduce((s, f) => s + f.rating, 0) /
-                    feedbacks.length
-                  ).toFixed(2)}{" "}
-                  / 5
-                </div>
-              )}
-            </div>
-
-            {feedbacks.length === 0 ? (
-              <div className="rounded-3xl p-10 text-center glass-panel text-slate-400">
-                لا توجد تقييمات مرسلة من العملاء بعد.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {feedbacks.map((fb) => {
-                  const t = tenants.find((x) => x.id === fb.tenant_id);
-                  const emoji =
-                    fb.rating === 5
-                      ? "🤩"
-                      : fb.rating === 4
-                        ? "😊"
-                        : fb.rating === 3
-                          ? "🙂"
-                          : fb.rating === 2
-                            ? "😕"
-                            : "😞";
-                  return (
-                    <div
-                      key={fb.id}
-                      className="rounded-2xl p-4 glass-panel space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold text-brand-orange">
-                          {t?.name_ar || "جهة مسجلة"}
-                        </span>
-                        <span className="text-sm font-black">
-                          {emoji} {fb.rating}/5
-                        </span>
-                      </div>
-                      {fb.comment ? (
-                        <p className="text-xs leading-relaxed text-slate-200">
-                          {fb.comment}
-                        </p>
-                      ) : (
-                        <p className="text-[11px] text-slate-500">
-                          تقييم بالرمز التعبيري فقط بدون ملاحظة نصية
-                        </p>
-                      )}
-                      <p className="text-[11px] text-slate-500">
-                        {formatArabicDate(fb.created_at)}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* AUDIT LOG */}
-        {tab === "audit" && (
-          <div className="space-y-3">
-            <h2 className="text-xl font-black">سجل التدقيق (Audit Log)</h2>
-            <div className="rounded-3xl overflow-hidden glass-panel divide-y divide-white/10">
-              {auditLogs.length === 0 ? (
-                <p className="p-8 text-center text-sm text-slate-400">
-                  لا توجد عمليات مسجلة بعد.
-                </p>
-              ) : (
-                auditLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <span className="font-extrabold text-brand-orange">
-                        {log.action}
-                      </span>{" "}
-                      <span className="text-slate-400">
-                        ({log.target_type})
-                      </span>
-                      <p className="text-slate-400 mt-0.5">
-                        بواسطة: {log.actor_email || "النظام"}
-                      </p>
-                    </div>
-                    <span className="text-slate-400">
-                      {formatArabicDate(log.created_at)}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
           </div>
         )}
 

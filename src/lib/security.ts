@@ -249,25 +249,18 @@ export function sanitizeSafeUrl(
   }
 }
 
-export async function writeAuditLog(params: {
+/**
+ * Audit log persistence in `audit_logs` is disabled in MENUZ v5.0 to prevent
+ * unbounded DB growth while keeping rate limiting, origin checks, and RLS active.
+ */
+export async function writeAuditLog(_params: {
   actorId: string | null;
   actorEmail: string | null;
   action: string;
   targetType: string;
   targetId?: string | null;
   details?: Record<string, unknown>;
-}) {
-  try {
-    const admin = createAdminSupabase();
-    await admin.from("audit_logs").insert({
-      actor_id: params.actorId,
-      actor_email: params.actorEmail,
-      action: params.action,
-      target_type: params.targetType,
-      target_id: params.targetId ?? null,
-      details: params.details ?? {},
-    });
-  } catch {
-    console.warn("[security] Failed to write audit log");
-  }
+}): Promise<void> {
+  void _params;
+  return;
 }

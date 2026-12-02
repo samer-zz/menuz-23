@@ -3,10 +3,7 @@ import { createServerSupabase } from "@/lib/supabase/server";
 import { SuperAdminClient } from "@/components/admin/super-admin-client";
 import type {
   AnalyticsEvent,
-  AuditLog,
   ContactMessage,
-  OrderFeedback,
-  OrderRecord,
   Profile,
   Tenant,
 } from "@/types/database";
@@ -31,13 +28,7 @@ export default async function AdminPage() {
     redirect("/dashboard");
   }
 
-  const [
-    tenantsRes,
-    profilesRes,
-    eventsRes,
-    auditRes,
-    messagesRes,
-  ] = await Promise.all([
+  const [tenantsRes, profilesRes, eventsRes, messagesRes] = await Promise.all([
     supabase
       .from("tenants")
       .select("*")
@@ -54,59 +45,11 @@ export default async function AdminPage() {
       .order("created_at", { ascending: false })
       .limit(2000),
     supabase
-      .from("audit_logs")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(150),
-    supabase
       .from("contact_messages")
       .select("*")
       .order("created_at", { ascending: false })
       .limit(150),
   ]);
-
-  // Optional 005 tables: orders & super-admin-only order_feedback (graceful fallback if unapplied)
-  let orders: OrderRecord[] = [];
-  let feedbacks: OrderFeedback[] = [];
-
-  try {
-    const { data: ordersData } = await supabase
-      .from("orders")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(200);
-    if (ordersData) orders = ordersData as OrderRecord[];
-  } catch {
-    orders = [];
-  }
-
-  try {
-    const { data: fbData } = await supabase
-      .from("order_feedback")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(200);
-    if (fbData) feedbacks = fbData as OrderFeedback[];
-  } catch {
-    feedbacks = [];
-  }
-
-  const auditLogs = (auditRes.data as AuditLog[]) ?? [];
-  if (feedbacks.length === 0) {
-    // Also surface pre-005 feedback captured securely in super-admin-only audit_logs
-    feedbacks = auditLogs
-      .filter((a) => a.action === "order_experience_feedback")
-      .map((a) => ({
-        id: a.id,
-        tenant_id: a.target_id || "",
-        order_id:
-          typeof a.details?.order_id === "string" ? a.details.order_id : null,
-        rating: Number(a.details?.rating) || 5,
-        comment:
-          typeof a.details?.comment === "string" ? a.details.comment : null,
-        created_at: a.created_at,
-      }));
-  }
 
   return (
     <SuperAdminClient
@@ -114,10 +57,7 @@ export default async function AdminPage() {
       tenants={(tenantsRes.data as Tenant[]) ?? []}
       profiles={(profilesRes.data as Profile[]) ?? []}
       events={(eventsRes.data as AnalyticsEvent[]) ?? []}
-      auditLogs={auditLogs}
       messages={(messagesRes.data as ContactMessage[]) ?? []}
-      orders={orders}
-      feedbacks={feedbacks}
     />
   );
 }

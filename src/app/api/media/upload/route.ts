@@ -10,7 +10,6 @@ import {
   enforceRateLimit,
   getRateLimitIdentifier,
   verifySameOrigin,
-  writeAuditLog,
 } from "@/lib/security";
 
 const ALLOWED_FOLDERS = new Set(["item", "wallet", "logo", "cover"]);
@@ -61,7 +60,6 @@ export async function POST(request: NextRequest) {
   // 2. Authenticate user session
   let supabase: Awaited<ReturnType<typeof createServerSupabase>>;
   let userId: string;
-  let userEmail: string | null = null;
 
   try {
     supabase = await createServerSupabase();
@@ -76,7 +74,6 @@ export async function POST(request: NextRequest) {
       );
     }
     userId = user.id;
-    userEmail = user.email ?? null;
   } catch {
     return NextResponse.json(
       { error: "خدمة التحقق من الهوية غير متاحة مؤقتاً" },
@@ -227,21 +224,6 @@ export async function POST(request: NextRequest) {
       .from("menus-media")
       .getPublicUrl(objectPath);
 
-    await writeAuditLog({
-      actorId: userId,
-      actorEmail: userEmail,
-      action: "media_upload",
-      targetType: "storage_object",
-      targetId: objectPath,
-      details: {
-        folder,
-        tenantFolder: baseFolder,
-        bytes: sanitized.buffer.length,
-        width: sanitized.width,
-        height: sanitized.height,
-      },
-    });
-
     return NextResponse.json({
       ok: true,
       url: urlData.publicUrl,
@@ -283,7 +265,6 @@ export async function DELETE(request: NextRequest) {
 
   let supabase: Awaited<ReturnType<typeof createServerSupabase>>;
   let userId: string;
-  let userEmail: string | null = null;
   try {
     supabase = await createServerSupabase();
     const {
@@ -296,7 +277,6 @@ export async function DELETE(request: NextRequest) {
       );
     }
     userId = user.id;
-    userEmail = user.email ?? null;
   } catch {
     return NextResponse.json(
       { error: "خدمة التحقق من الهوية غير متاحة مؤقتاً" },
@@ -337,13 +317,6 @@ export async function DELETE(request: NextRequest) {
     if (error) {
       return NextResponse.json({ error: "تعذر حذف الملف" }, { status: 400 });
     }
-    await writeAuditLog({
-      actorId: userId,
-      actorEmail: userEmail,
-      action: "media_delete",
-      targetType: "storage_object",
-      targetId: rawPath,
-    });
     return NextResponse.json({ ok: true });
   } catch {
     return NextResponse.json(

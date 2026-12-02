@@ -6,7 +6,6 @@ import {
   enforceRateLimit,
   getRateLimitIdentifier,
   verifySameOrigin,
-  writeAuditLog,
 } from "@/lib/security";
 
 export async function POST(request: NextRequest) {
@@ -81,14 +80,6 @@ export async function POST(request: NextRequest) {
         .from("tenants")
         .update({ is_active: true, is_demo: true })
         .eq("id", existing.id);
-
-      await writeAuditLog({
-        actorId: user.id,
-        actorEmail: user.email ?? null,
-        action: "reactivate_demo_tenant",
-        targetType: "tenant",
-        targetId: existing.id,
-      });
 
       return NextResponse.json({ ok: true, slug: "demo", url: "/m/demo" });
     }
@@ -190,14 +181,6 @@ export async function POST(request: NextRequest) {
       account_name: "حساب مينوز التجريبي",
       is_active: true,
       sort_order: 1,
-    });
-
-    await writeAuditLog({
-      actorId: user.id,
-      actorEmail: user.email ?? null,
-      action: "provision_demo_tenant",
-      targetType: "tenant",
-      targetId: created.id,
     });
 
     return NextResponse.json({ ok: true, slug: "demo", url: "/m/demo" });
