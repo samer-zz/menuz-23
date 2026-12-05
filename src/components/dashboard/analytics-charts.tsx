@@ -173,6 +173,7 @@ export function AnalyticsCharts({
       label: `مسحات المنيو (${PERIOD_LABELS[period]})`,
       value: periodMetricValues.scans,
       sub: `اليوم: ${kpis.scans_24h} • 7 أيام: ${kpis.scans_7d} • الإجمالي: ${kpis.scans_total}`,
+      note: "زيارات فريدة لكل جلسة تصفح (متضمنة التصفح دون اتصال عند عودة الشبكة)",
       icon: QrCode,
       color: "text-brand-orange bg-brand-orange/12 border-brand-orange/25",
     },
@@ -180,6 +181,7 @@ export function AnalyticsCharts({
       label: `الطلبات المرسلة (${PERIOD_LABELS[period]})`,
       value: periodMetricValues.orders,
       sub: `الإجمالي: ${kpis.orders_total} (واتساب: ${kpis.orders_whatsapp_total} • SMS: ${kpis.orders_sms_total})`,
+      note: "تُحتسب عند تأكيد العميل إرسال الفاتورة عبر واتساب أو SMS",
       icon: Send,
       color: "text-emerald-500 bg-emerald-500/12 border-emerald-500/25",
     },
@@ -187,6 +189,7 @@ export function AnalyticsCharts({
       label: `مشاهدات الأصناف (${PERIOD_LABELS[period]})`,
       value: periodMetricValues.views,
       sub: `اليوم: ${kpis.item_views_24h} • الإجمالي: ${kpis.item_views_total}`,
+      note: "إجمالي تفاعلات فتح تفاصيل الأصناف وخيارات الأحجام والنكهات",
       icon: Eye,
       color: "text-sky-500 bg-sky-500/12 border-sky-500/25",
     },
@@ -194,6 +197,7 @@ export function AnalyticsCharts({
       label: "تثبيت التطبيق المستقل (PWA)",
       value: kpis.pwa_installs_total,
       sub: `${PERIOD_LABELS[period]}: ${periodMetricValues.installs} • مباشر: ${kpis.pwa_confirmed_total} • مستقل: ${kpis.pwa_standalone_total}`,
+      note: "يشمل التثبيت المباشر (Chrome/Android) وأول فتح مستقل غير مكرر (iOS/Safari)",
       icon: Smartphone,
       color: "text-amber-500 bg-amber-500/12 border-amber-500/25",
     },
@@ -256,6 +260,11 @@ export function AnalyticsCharts({
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   {c.sub}
                 </p>
+                {c.note && (
+                  <p className="text-[10px] text-slate-400/80 dark:text-slate-500 leading-snug pt-0.5">
+                    {c.note}
+                  </p>
+                )}
               </div>
               <div
                 className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${c.color}`}

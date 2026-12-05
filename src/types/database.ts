@@ -254,6 +254,11 @@ export interface FeedbackSummaryStats {
   stars_3: number;
   stars_4: number;
   stars_5: number;
+  positive_count?: number;
+  positive_pct?: number;
+  with_notes_count?: number;
+  whatsapp_count?: number;
+  sms_count?: number;
 }
 
 export interface PlatformAnalyticsSummary {

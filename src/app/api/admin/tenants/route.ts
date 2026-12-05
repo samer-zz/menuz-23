@@ -7,6 +7,7 @@ import {
   sanitizeSafeUrl,
   verifySameOrigin,
 } from "@/lib/security";
+import { seedRichShowcaseMenuIfEmpty } from "@/lib/demo-seed";
 
 async function enforceAdminRateLimit(adminId: string, scope: string) {
   const rl = await enforceRateLimit(
@@ -169,56 +170,9 @@ export async function POST(request: NextRequest) {
   }
 
   if (seedDemoTemplate && data?.id) {
-    const { data: catMain } = await ctx.supabase
-      .from("categories")
-      .insert({
-        tenant_id: data.id,
-        name: "وجبات مميزة",
-        description: "قالب مبدئي — يمكنك تعديله أو استبداله",
-        sort_order: 1,
-        is_active: true,
-      })
-      .select("id")
-      .single();
-
-    const { data: catDrinks } = await ctx.supabase
-      .from("categories")
-      .insert({
-        tenant_id: data.id,
-        name: "المشروبات",
-        description: "مشروبات باردة وساخنة",
-        sort_order: 2,
-        is_active: true,
-      })
-      .select("id")
-      .single();
-
-    if (catMain && catDrinks) {
-      await ctx.supabase.from("menu_items").insert([
-        {
-          tenant_id: data.id,
-          category_id: catMain.id,
-          name: "صنف تجريبي أول",
-          ingredients: "وصف مكونات الصنف يظهر هنا",
-          price: 1000,
-          is_available: true,
-          is_featured: true,
-          badges: ["best_seller"],
-          sort_order: 1,
-        },
-        {
-          tenant_id: data.id,
-          category_id: catDrinks.id,
-          name: "مشروب تجريبي",
-          ingredients: "منعش وطازج",
-          price: 400,
-          is_available: true,
-          is_featured: false,
-          badges: ["new"],
-          sort_order: 2,
-        },
-      ]);
-    }
+    await seedRichShowcaseMenuIfEmpty(ctx.supabase, data.id, {
+      isPlatformDemo: false,
+    });
   }
 
   return NextResponse.json({ ok: true, tenant: data });

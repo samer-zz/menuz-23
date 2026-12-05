@@ -1,4 +1,4 @@
-const CACHE_VERSION = "menuz-v5.1";
+const CACHE_VERSION = "menuz-v5.1.1";
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const TENANT_HTML_CACHE = `${CACHE_VERSION}-tenant-pages`;
 const SHARED_IMAGE_CACHE = `${CACHE_VERSION}-shared-images`;
@@ -286,22 +286,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 5. Menu images, logos, branding assets & Supabase storage images: stale-while-revalidate
+  // 5. Menu images, logos, branding assets, Supabase storage & external menu images: stale-while-revalidate
   const isSupabaseMedia =
     url.hostname.endsWith(".supabase.co") &&
     url.pathname.includes("/storage/v1/object/public/menus-media/");
+  const isExternalPublicImage =
+    !isSameOrigin &&
+    url.protocol === "https:" &&
+    request.destination === "image";
 
   if (
     (isSameOrigin &&
       (request.destination === "image" ||
         url.pathname.startsWith("/branding/") ||
         url.pathname.startsWith("/icons/"))) ||
-    isSupabaseMedia
+    isSupabaseMedia ||
+    isExternalPublicImage
   ) {
     const bucketName = getImageCacheName(request);
     event.respondWith(
       caches.open(bucketName).then(async (cache) => {
-        const cached = await cache.match(request);
+        const cached =
+          (await cache.match(request)) || (await caches.match(request));
         const networkFetch = fetch(request)
           .then((response) => {
             if (response && response.ok) {
@@ -316,5 +322,118 @@ self.addEventListener("fetch", (event) => {
         return cached || networkFetch;
       })
     );
+  }
+});
+
+// Background Sync queue flusher (supported on Chromium/Android PWAs;
+// Safari/iOS & Firefox flush via page `online` / `visibilitychange` listeners)
+function openOfflineIdbInSw() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("indexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open("menuz_offline_v1");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function flushOfflineQueuesFromSw() {
+  let db;
+  try {
+    db = await openOfflineIdbInSw();
+  } catch {
+    return;
+  }
+
+  try {
+    if (db.objectStoreNames.contains("pending_events")) {
+      const events = await new Promise((resolve) => {
+        const tx = db.transaction("pending_events", "readonly");
+        const req = tx.objectStore("pending_events").getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      for (const ev of events) {
+        try {
+          const res = await fetch("/api/analytics/event", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: ev.tenantId,
+              eventType: ev.eventType,
+              eventId: ev.eventId,
+              occurredAt: ev.occurredAt,
+              metadata: ev.metadata || {},
+            }),
+          });
+          if (
+            res.ok ||
+            (res.status >= 400 && res.status < 500 && res.status !== 429)
+          ) {
+            await new Promise((resolve) => {
+              const tx = db.transaction("pending_events", "readwrite");
+              tx.objectStore("pending_events").delete(ev.eventId);
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            });
+          }
+        } catch {
+          break;
+        }
+      }
+    }
+
+    if (db.objectStoreNames.contains("pending_feedback")) {
+      const feedbacks = await new Promise((resolve) => {
+        const tx = db.transaction("pending_feedback", "readonly");
+        const req = tx.objectStore("pending_feedback").getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      for (const fb of feedbacks) {
+        try {
+          const res = await fetch("/api/menu-feedback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: fb.tenantId,
+              clientSubmissionId: fb.clientSubmissionId,
+              rating: fb.rating,
+              comment: fb.comment || null,
+              customerPhone: fb.customerPhone || null,
+              shareChannel: fb.shareChannel || null,
+              occurredAt: fb.occurredAt,
+            }),
+          });
+          if (
+            res.ok ||
+            (res.status >= 400 && res.status < 500 && res.status !== 429)
+          ) {
+            await new Promise((resolve) => {
+              const tx = db.transaction("pending_feedback", "readwrite");
+              tx.objectStore("pending_feedback").delete(fb.clientSubmissionId);
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            });
+          }
+        } catch {
+          break;
+        }
+      }
+    }
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+self.addEventListener("sync", (event) => {
+  if (event.tag === "menuz-flush-queues") {
+    event.waitUntil(flushOfflineQueuesFromSw());
   }
 });

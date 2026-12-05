@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Search,
@@ -94,11 +95,17 @@ import {
   flushPendingMenuFeedback,
   loadOfflineCart,
   loadOfflineMenuSnapshot,
+  loadRestorableOrderSnapshot,
+  loadTenantViewMode,
   prewarmTenantImageCache,
   saveOfflineCart,
   saveOfflineMenuSnapshot,
+  saveRestorableOrderSnapshot,
+  saveTenantViewMode,
   sendOrQueueAnalyticsEvent,
+  type RestorableOrderPayload,
 } from "@/lib/offline-store";
+import { createClient } from "@/lib/supabase/client";
 import { resolveTenantTheme, hexWithAlpha } from "@/lib/theme-colors";
 import { arDictionary } from "@/lib/i18n/ar";
 
@@ -172,7 +179,8 @@ export function PublicMenuClient({
   wallets,
   initialNotifications,
 }: PublicMenuProps) {
-  const { theme, toggleTheme } = useApp();
+  const router = useRouter();
+  const { theme, toggleTheme, toast } = useApp();
 
   // Offline-capable hydrated data states (silent background caching — zero intrusive banners)
   const [liveTenant, setLiveTenant] = useState<Tenant>(tenant);
@@ -182,6 +190,9 @@ export function PublicMenuClient({
   const [liveWallets, setLiveWallets] = useState<Wallet[]>(wallets);
   const [notifications, setNotifications] =
     useState<TenantNotification[]>(initialNotifications);
+  const [seenNotifIds, setSeenNotifIds] = useState<Set<string>>(
+    () => new Set(initialNotifications.map((n) => n.id))
+  );
   const [isOffline, setIsOffline] = useState(false);
 
   // Welcome splash screen (once per session per tenant)
@@ -190,6 +201,7 @@ export function PublicMenuClient({
   // Browsing states
   const [viewMode, setViewMode] = useState<MenuViewMode>("cards");
   const [activeCategory, setActiveCategory] = useState<string>("all");
+  const [badgeFilter, setBadgeFilter] = useState<ItemBadge | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
   const [storyOpen, setStoryOpen] = useState(false);
@@ -258,7 +270,35 @@ export function PublicMenuClient({
 
   useEffect(() => {
     setMounted(true);
-  }, []);
+    const savedMode = loadTenantViewMode(tenant.id);
+    if (savedMode) {
+      setViewMode(savedMode);
+    }
+  }, [tenant.id]);
+
+  // Sync live state whenever fresh server props arrive (e.g. after reconnect refresh), preserving `cart`
+  useEffect(() => {
+    setLiveTenant(tenant);
+    setLiveCategories(categories);
+    setLiveItems(items);
+    setLiveOffers(offers);
+    setLiveWallets(wallets);
+    setNotifications(initialNotifications);
+    if (
+      wallets.length > 0 &&
+      !wallets.some((w) => w.id === selectedWalletId)
+    ) {
+      setSelectedWalletId(wallets[0].id);
+    }
+  }, [
+    tenant,
+    categories,
+    items,
+    offers,
+    wallets,
+    initialNotifications,
+    selectedWalletId,
+  ]);
 
   // Resolve tenant brand palette dynamically with WCAG contrast guarantee
   const palette = useMemo(
@@ -324,8 +364,15 @@ export function PublicMenuClient({
     metaTheme.content = palette.primary;
   }, [liveTenant.slug, liveTenant.is_active, assetVersion, palette.primary]);
 
-  // Welcome Splash once per session per tenant
+  // Welcome Splash once per session per tenant (respects prefers-reduced-motion)
   useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setShowSplash(false);
+      return;
+    }
     const key = `menuz_splash_seen_${tenant.id}`;
     try {
       const alreadySeen =
@@ -358,13 +405,21 @@ export function PublicMenuClient({
       setIsOffline(false);
       void flushPendingAnalyticsEvents();
       void flushPendingMenuFeedback();
+      router.refresh();
     };
     const handleOffline = () => {
       setIsOffline(true);
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        void flushPendingAnalyticsEvents();
+        void flushPendingMenuFeedback();
+      }
+    };
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    document.addEventListener("visibilitychange", handleVisibility);
 
     if (navigator.onLine && items.length > 0) {
       saveOfflineMenuSnapshot({
@@ -379,10 +434,10 @@ export function PublicMenuClient({
         notifications: initialNotifications,
       }).catch(() => {});
 
-      prewarmTenantImageCache(tenant.id, [
+      prewarmTenantImageCache(tenant.slug || tenant.id, [
         tenant.logo_url,
         tenant.cover_url,
-        ...items.slice(0, 24).map((i) => i.image_url),
+        ...items.slice(0, 36).map((i) => i.image_url),
       ]).catch(() => {});
     } else if (!navigator.onLine && items.length === 0) {
       loadOfflineMenuSnapshot(tenant.id)
@@ -402,8 +457,81 @@ export function PublicMenuClient({
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [tenant, categories, items, offers, wallets, initialNotifications]);
+  }, [
+    tenant,
+    categories,
+    items,
+    offers,
+    wallets,
+    initialNotifications,
+    router,
+  ]);
+
+  // Supabase Realtime channel for live tenant notifications (INSERT & DELETE, strictly tenant-scoped)
+  useEffect(() => {
+    if (!tenant?.id || !liveTenant.is_active) return;
+    let supabaseClient: ReturnType<typeof createClient> | null = null;
+    try {
+      supabaseClient = createClient();
+    } catch {
+      return;
+    }
+    if (!supabaseClient) return;
+
+    const channel = supabaseClient
+      .channel(`tenant-notifs-${tenant.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "notifications",
+          filter: `tenant_id=eq.${tenant.id}`,
+        },
+        (payload) => {
+          const incoming = payload.new as TenantNotification;
+          if (!incoming?.id) return;
+          if (
+            incoming.scheduled_for &&
+            new Date(incoming.scheduled_for).getTime() > Date.now()
+          ) {
+            return;
+          }
+          if (
+            incoming.expires_at &&
+            new Date(incoming.expires_at).getTime() <= Date.now()
+          ) {
+            return;
+          }
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === incoming.id)) return prev;
+            return [incoming, ...prev];
+          });
+          toast(`🔔 ${incoming.title}`, "info");
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "notifications",
+          filter: `tenant_id=eq.${tenant.id}`,
+        },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string })?.id;
+          if (!deletedId) return;
+          setNotifications((prev) => prev.filter((n) => n.id !== deletedId));
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabaseClient?.removeChannel(channel);
+    };
+  }, [tenant?.id, liveTenant.is_active, toast]);
 
   // Hydrate Cart from IndexedDB / localStorage
   useEffect(() => {
@@ -439,6 +567,23 @@ export function PublicMenuClient({
       }
       if (!cancelled) setCartHydrated(true);
     })();
+    loadRestorableOrderSnapshot(tenant.id)
+      .then((savedSnap) => {
+        if (!cancelled && savedSnap) {
+          setRestorableOrder({
+            cart: savedSnap.cart,
+            orderType: savedSnap.orderType,
+            deliveryAddress: savedSnap.deliveryAddress,
+            customerName: savedSnap.customerName,
+            customerPhone: savedSnap.customerPhone,
+            paymentMethod: savedSnap.paymentMethod,
+            selectedWalletId: savedSnap.selectedWalletId,
+            transactionRef: savedSnap.transactionRef,
+            notes: savedSnap.notes,
+          });
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -712,12 +857,26 @@ export function PublicMenuClient({
     [sortedItems]
   );
 
+  const availableBadges = useMemo(() => {
+    const order: ItemBadge[] = ["best_seller", "new", "limited_offer"];
+    const present = new Set<ItemBadge>();
+    for (const item of sortedItems) {
+      for (const b of item.badges || []) {
+        if (b !== "unavailable") present.add(b);
+      }
+    }
+    return order.filter((b) => present.has(b));
+  }, [sortedItems]);
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sortedItems.filter((item) => {
       const matchCat =
         activeCategory === "all" || item.category_id === activeCategory;
       if (!matchCat) return false;
+      if (badgeFilter && !(item.badges || []).includes(badgeFilter)) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -725,7 +884,44 @@ export function PublicMenuClient({
         (item.description ?? "").toLowerCase().includes(q)
       );
     });
-  }, [sortedItems, activeCategory, searchQuery]);
+  }, [sortedItems, activeCategory, badgeFilter, searchQuery]);
+
+  const groupedCategoriesForDisplay = useMemo(() => {
+    const groups = sortedCategories
+      .map((cat) => ({
+        cat,
+        catItems: filteredItems.filter((i) => i.category_id === cat.id),
+      }))
+      .filter((g) => g.catItems.length > 0);
+
+    const knownIds = new Set(sortedCategories.map((c) => c.id));
+    const uncategorized = filteredItems.filter(
+      (i) => !knownIds.has(i.category_id)
+    );
+    if (uncategorized.length > 0) {
+      groups.push({
+        cat: {
+          id: "other",
+          tenant_id: liveTenant.id,
+          name: "أصناف أخرى",
+          description: null,
+          sort_order: 9999,
+          is_active: true,
+          created_at: "",
+        },
+        catItems: uncategorized,
+      });
+    }
+    return groups;
+  }, [sortedCategories, filteredItems, liveTenant.id]);
+
+  const showCategoryGrouping =
+    activeCategory === "all" && !searchQuery.trim() && !badgeFilter;
+
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !seenNotifIds.has(n.id)).length,
+    [notifications, seenNotifIds]
+  );
 
   // Featured Carousel Auto-Scroll:
   // - Respects prefers-reduced-motion
@@ -950,6 +1146,8 @@ export function PublicMenuClient({
     setSelectedWalletId(restorableOrder.selectedWalletId);
     setTransactionRef(restorableOrder.transactionRef);
     setNotes(restorableOrder.notes);
+    setRestorableOrder(null);
+    void saveRestorableOrderSnapshot(liveTenant.id, null);
     setCheckoutStep("details");
     setCartOpen(true);
   }
@@ -957,6 +1155,14 @@ export function PublicMenuClient({
   async function handleSendOrder(channel: "whatsapp" | "sms") {
     if (cart.length === 0) return;
     setOrderError(null);
+
+    if (customerPhone.trim()) {
+      const digitsOnly = customerPhone.replace(/[^\d]/g, "");
+      if (digitsOnly.length < 7) {
+        setOrderError("يرجى إدخال رقم جوال صحيح أو ترك الحقل فارغاً");
+        return;
+      }
+    }
 
     if (orderType === "delivery" && !deliveryAddress.trim()) {
       setOrderError("يرجى كتابة عنوان أو موقع التوصيل أولاً");
@@ -991,6 +1197,7 @@ export function PublicMenuClient({
         orderType === "delivery" ? deliveryAddress.trim() : undefined,
       paymentMethod,
       walletName: selectedWallet?.name,
+      walletAccount: selectedWallet?.account_number,
       transactionRef: transactionRef.trim() || undefined,
       hasAttachedProof: hasWhatsAppProof,
       channel,
@@ -1050,6 +1257,7 @@ export function PublicMenuClient({
       channel,
       invoiceText: message,
       targetUrl,
+      customerPhone: customerPhone.trim() || null,
       hasAttachedProof: hasWhatsAppProof,
       proofSharedNatively: sharedViaNativeFiles,
       proofObjectUrl: hasWhatsAppProof ? proofPreviewUrl : null,
@@ -1070,8 +1278,9 @@ export function PublicMenuClient({
       metadata: { channel: postShareSession.channel },
     });
 
-    // 2. Save local restorable snapshot & clear active cart
-    setRestorableOrder({
+    // 2. Save local + persisted restorable snapshot (30-min TTL) & clear active cart
+    const snapPayload: RestorableOrderPayload = {
+      savedAt: Date.now(),
       cart: [...cart],
       orderType,
       deliveryAddress,
@@ -1081,7 +1290,9 @@ export function PublicMenuClient({
       selectedWalletId,
       transactionRef,
       notes,
-    });
+    };
+    setRestorableOrder(snapPayload);
+    void saveRestorableOrderSnapshot(liveTenant.id, snapPayload);
     setCart([]);
     setCheckoutStep("cart");
 
@@ -1107,10 +1318,23 @@ export function PublicMenuClient({
   // ==================== SUSPENDED TENANT VIEW ====================
   if (!liveTenant.is_active) {
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 bg-navy-950 text-white">
-        <div className="max-w-md w-full rounded-3xl p-7 sm:p-8 text-center space-y-5 bg-navy-900/90 border border-white/10 shadow-2xl">
+      <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-white relative">
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label="تبديل المظهر"
+          className="absolute top-4 left-4 p-2.5 rounded-xl bg-white dark:bg-white/10 border border-slate-200 dark:border-white/10 shadow-sm"
+        >
+          {theme === "dark" ? (
+            <Sun className="w-4 h-4 text-amber-300" />
+          ) : (
+            <Moon className="w-4 h-4" />
+          )}
+        </button>
+
+        <div className="max-w-md w-full rounded-3xl p-7 sm:p-8 text-center space-y-5 bg-white dark:bg-navy-900/90 border border-slate-200 dark:border-white/10 shadow-2xl">
           {liveTenant.logo_url ? (
-            <div className="w-20 h-20 mx-auto rounded-2xl p-2 bg-white/95 border border-white/20 flex items-center justify-center shadow-lg">
+            <div className="w-20 h-20 mx-auto rounded-2xl p-2 bg-white/95 border border-slate-200 dark:border-white/20 flex items-center justify-center shadow-lg">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={liveTenant.logo_url}
@@ -1124,12 +1348,22 @@ export function PublicMenuClient({
             </div>
           )}
           <h1 className="text-2xl font-extrabold">{liveTenant.name_ar}</h1>
-          <p className="text-slate-300 text-sm leading-relaxed">
+          <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed">
             {liveTenant.suspended_message ||
               "نعتذر، هذا المنيو متوقف مؤقتاً للصيانة والتحديث. يرجى المحاولة لاحقاً."}
           </p>
-          <div className="pt-4 border-t border-white/10 flex flex-col items-center gap-2">
-            <MenuzLogo forceTheme="dark" height={32} />
+          {liveTenant.phone && (
+            <a
+              href={`tel:${liveTenant.phone}`}
+              dir="ltr"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-orange-gradient text-white text-xs font-extrabold shadow"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span>{liveTenant.phone}</span>
+            </a>
+          )}
+          <div className="pt-4 border-t border-slate-200 dark:border-white/10 flex flex-col items-center gap-2">
+            <MenuzLogo height={32} />
             <Link
               href="/"
               className="text-xs text-brand-orange hover:underline font-semibold"
@@ -1307,6 +1541,13 @@ export function PublicMenuClient({
               } 0%, #050914 100%)`,
             }}
           >
+            <button
+              type="button"
+              onClick={() => setShowSplash(false)}
+              className="absolute top-5 left-5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white"
+            >
+              تخطي ✕
+            </button>
             <motion.div
               initial={{ scale: 0.88, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -1430,6 +1671,7 @@ export function PublicMenuClient({
                 type="button"
                 onClick={() => {
                   updateNotifPosition();
+                  setSeenNotifIds(new Set(notifications.map((n) => n.id)));
                   setNotifOpen((prev) => !prev);
                 }}
                 className="relative p-2 rounded-full bg-black/40 hover:bg-black/55 border border-white/15 backdrop-blur-md transition"
@@ -1449,7 +1691,7 @@ export function PublicMenuClient({
                       color: palette.buttonText,
                     }}
                   >
-                    {notifications.length}
+                    {unreadNotifCount > 0 ? unreadNotifCount : notifications.length}
                   </span>
                 )}
               </button>
@@ -1458,6 +1700,7 @@ export function PublicMenuClient({
               <PwaInstallButton
                 tenantName={liveTenant.name_ar}
                 tenantId={liveTenant.id}
+                tenantSlug={liveTenant.slug}
                 accentColor={palette.accent}
                 compact
               />
@@ -1569,6 +1812,24 @@ export function PublicMenuClient({
                   <Facebook className="w-4 h-4" />
                 </a>
               )}
+              {liveTenant.tiktok && (
+                <a
+                  href={
+                    liveTenant.tiktok.startsWith("http")
+                      ? liveTenant.tiktok
+                      : `https://tiktok.com/@${liveTenant.tiktok.replace(
+                          "@",
+                          ""
+                        )}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="TikTok"
+                  className="px-2.5 py-2 rounded-xl bg-black/40 hover:bg-black/55 border border-white/20 backdrop-blur-md transition text-xs font-extrabold"
+                >
+                  TikTok
+                </a>
+              )}
             </div>
           </div>
 
@@ -1595,6 +1856,20 @@ export function PublicMenuClient({
                   style={{ color: palette.accent }}
                 />
                 <span dir="ltr">{liveTenant.phone}</span>
+              </a>
+            )}
+            {liveTenant.whatsapp && (
+              <a
+                href={buildWhatsAppUrl(
+                  liveTenant.whatsapp,
+                  `مرحباً ${liveTenant.name_ar}`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/30 backdrop-blur-sm transition"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span>واتساب مباشر</span>
               </a>
             )}
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/35 backdrop-blur-sm">
@@ -1908,7 +2183,10 @@ export function PublicMenuClient({
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setViewMode(m.id)}
+                    onClick={() => {
+                      setViewMode(m.id);
+                      void saveTenantViewMode(liveTenant.id, m.id);
+                    }}
                     title={m.label}
                     className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all"
                     style={
@@ -1977,6 +2255,36 @@ export function PublicMenuClient({
               );
             })}
           </div>
+
+          {availableBadges.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+              {availableBadges.map((b) => {
+                const selected = badgeFilter === b;
+                return (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setBadgeFilter(selected ? null : b)}
+                    className={cn(
+                      "shrink-0 px-3 py-1 rounded-full text-[11px] font-bold transition border",
+                      selected && BADGE_STYLES[b] + " border-transparent shadow-sm"
+                    )}
+                    style={
+                      !selected
+                        ? {
+                            backgroundColor: palette.surface,
+                            color: palette.mutedText,
+                            borderColor: palette.border,
+                          }
+                        : undefined
+                    }
+                  >
+                    {arDictionary.badges[b]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1994,11 +2302,59 @@ export function PublicMenuClient({
             >
               لا توجد أصناف مطابقة لبحثك حالياً
             </p>
+            {(searchQuery.trim() || badgeFilter || activeCategory !== "all") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setBadgeFilter(null);
+                  setActiveCategory("all");
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold shadow"
+                style={{
+                  backgroundColor: palette.accent,
+                  color: palette.buttonText,
+                }}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>إعادة ضبط الفلاتر وعرض الكل</span>
+              </button>
+            )}
           </div>
         ) : viewMode === "cards" ? (
           /* ---------- MODE 1: CARDS GRID ---------- */
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-            {filteredItems.map((item) => {
+          <div className="space-y-8">
+            {(showCategoryGrouping
+              ? groupedCategoriesForDisplay
+              : [{ cat: null, catItems: filteredItems }]
+            ).map((group, gIdx) => (
+              <section
+                key={group.cat ? group.cat.id : `flat-${gIdx}`}
+                id={group.cat ? `cat-${group.cat.id}` : undefined}
+                className="space-y-3.5 scroll-mt-36"
+              >
+                {group.cat && (
+                  <div
+                    className="flex items-center justify-between pb-2 border-b"
+                    style={{ borderColor: palette.border }}
+                  >
+                    <h2 className="text-base sm:text-lg font-extrabold flex items-center gap-2">
+                      <span
+                        className="w-1.5 h-5 rounded-full inline-block"
+                        style={{ backgroundColor: palette.accent }}
+                      />
+                      <span>{group.cat.name}</span>
+                    </h2>
+                    <span
+                      className="text-xs font-bold"
+                      style={{ color: palette.mutedText }}
+                    >
+                      {group.catItems.length} صنف
+                    </span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                  {group.catItems.map((item) => {
               const available = isItemEffectivelyAvailable(item);
               const priceInfo = getItemPriceDisplayInfo(item);
               const plainLine = !priceInfo.hasOptions
@@ -2177,12 +2533,45 @@ export function PublicMenuClient({
                   </div>
                 </div>
               );
-            })}
+                  })}
+                </div>
+              </section>
+            ))}
           </div>
         ) : viewMode === "list" ? (
           /* ---------- MODE 2: COMPACT LIST ---------- */
-          <div className="space-y-3">
-            {filteredItems.map((item) => {
+          <div className="space-y-7">
+            {(showCategoryGrouping
+              ? groupedCategoriesForDisplay
+              : [{ cat: null, catItems: filteredItems }]
+            ).map((group, gIdx) => (
+              <section
+                key={group.cat ? group.cat.id : `list-flat-${gIdx}`}
+                id={group.cat ? `cat-${group.cat.id}` : undefined}
+                className="space-y-3 scroll-mt-36"
+              >
+                {group.cat && (
+                  <div
+                    className="flex items-center justify-between pb-1.5 border-b"
+                    style={{ borderColor: palette.border }}
+                  >
+                    <h2 className="text-sm sm:text-base font-extrabold flex items-center gap-2">
+                      <span
+                        className="w-1.5 h-4 rounded-full inline-block"
+                        style={{ backgroundColor: palette.accent }}
+                      />
+                      <span>{group.cat.name}</span>
+                    </h2>
+                    <span
+                      className="text-xs font-bold"
+                      style={{ color: palette.mutedText }}
+                    >
+                      {group.catItems.length} صنف
+                    </span>
+                  </div>
+                )}
+                <div className="space-y-3">
+                  {group.catItems.map((item) => {
               const available = isItemEffectivelyAvailable(item);
               const priceInfo = getItemPriceDisplayInfo(item);
               const plainLine = !priceInfo.hasOptions
@@ -2261,6 +2650,17 @@ export function PublicMenuClient({
                           liveTenant.currency
                         )}
                       </span>
+                      {priceInfo.originalPrice && (
+                        <span
+                          className="text-xs line-through"
+                          style={{ color: palette.mutedText }}
+                        >
+                          {formatPrice(
+                            priceInfo.originalPrice,
+                            liveTenant.currency
+                          )}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -2325,7 +2725,10 @@ export function PublicMenuClient({
                   )}
                 </div>
               );
-            })}
+                  })}
+                </div>
+              </section>
+            ))}
           </div>
         ) : (
           /* ---------- MODE 3: CLASSIC TEXT MENU ---------- */
@@ -2450,7 +2853,52 @@ export function PublicMenuClient({
           borderColor: palette.border,
         }}
       >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-5 text-center sm:text-right">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-4">
+          {liveWallets.length > 0 && (
+            <div
+              className="flex flex-wrap items-center justify-center sm:justify-between gap-2 pb-3 border-b"
+              style={{ borderColor: palette.border }}
+            >
+              <span
+                className="text-[11px] font-bold flex items-center gap-1.5"
+                style={{ color: palette.mutedText }}
+              >
+                <WalletIcon
+                  className="w-3.5 h-3.5"
+                  style={{ color: palette.accent }}
+                />
+                <span>المحافظ الإلكترونية المعتمدة (اضغط لنسخ الرقم):</span>
+              </span>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {liveWallets.map((w) => (
+                  <button
+                    key={`footer-wallet-${w.id}`}
+                    type="button"
+                    onClick={() => copyWalletNumber(w.account_number)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition hover:opacity-90"
+                    style={{
+                      backgroundColor: palette.card,
+                      borderColor: palette.border,
+                      color: palette.text,
+                    }}
+                    title={w.account_name ? `باسم: ${w.account_name}` : w.name}
+                  >
+                    <span>{w.name}:</span>
+                    <span dir="ltr" className="font-mono">
+                      {w.account_number}
+                    </span>
+                    {copiedAccount === w.account_number ? (
+                      <Check className="w-3 h-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3 h-3 opacity-60" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-5 text-center sm:text-right">
           <div className="flex items-center gap-3">
             {liveTenant.logo_url && (
               <div className="w-10 h-10 rounded-xl p-1 bg-white/95 border border-slate-200/70 dark:border-white/15 flex items-center justify-center shrink-0">
@@ -2507,6 +2955,7 @@ export function PublicMenuClient({
               </span>
             </Link>
           </div>
+          </div>
         </div>
       </footer>
 
@@ -2562,7 +3011,10 @@ export function PublicMenuClient({
             </button>
             <button
               type="button"
-              onClick={() => setRestorableOrder(null)}
+              onClick={() => {
+                setRestorableOrder(null);
+                void saveRestorableOrderSnapshot(liveTenant.id, null);
+              }}
               aria-label="إخفاء"
               className="p-1 rounded-lg opacity-60 hover:opacity-100"
             >
@@ -2670,13 +3122,28 @@ export function PublicMenuClient({
                       : "تفاصيل الفاتورة والإرسال"}
                   </h3>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCartOpen(false)}
-                  className="p-2 rounded-xl hover:opacity-75"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {cart.length > 0 && checkoutStep === "cart" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCart([]);
+                        toast("تم إفراغ السلة", "info");
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold text-rose-500 hover:bg-rose-500/10 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>إفراغ السلة</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setCartOpen(false)}
+                    className="p-2 rounded-xl hover:opacity-75"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {/* Drawer Body */}
@@ -3258,6 +3725,9 @@ export function PublicMenuClient({
         onConfirmShareCompleted={handleConfirmShareCompleted}
         onCancelBeforeSend={handleCancelBeforeSend}
         onCloseAfterThankYou={handleCloseAfterThankYou}
+        onRestoreOrder={
+          restorableOrder ? handleRestorePreviousOrder : undefined
+        }
       />
     </div>
   );

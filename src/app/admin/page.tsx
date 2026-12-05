@@ -3,6 +3,7 @@ import { createServerSupabase } from "@/lib/supabase/server";
 import { SuperAdminClient } from "@/components/admin/super-admin-client";
 import type {
   ContactMessage,
+  FeedbackSummaryStats,
   MenuFeedback,
   MenuItem,
   PlatformAnalyticsSummary,
@@ -44,6 +45,9 @@ function makeFallbackPlatformSummary(): PlatformAnalyticsSummary {
     feedback_summary: {
       total_count: 0,
       avg_rating: 0,
+      positive_count: 0,
+      positive_pct: 0,
+      with_notes_count: 0,
       stars_1: 0,
       stars_2: 0,
       stars_3: 0,
@@ -78,6 +82,7 @@ export default async function AdminPage() {
     topItemsRes,
     messagesRes,
     feedbackRes,
+    withNotesCountRes,
   ] = await Promise.all([
     supabase
       .from("tenants")
@@ -105,11 +110,42 @@ export default async function AdminPage() {
       .select("*, tenants(name_ar, slug)")
       .order("created_at", { ascending: false })
       .limit(200),
+    supabase
+      .from("menu_feedback")
+      .select("id", { count: "exact", head: true })
+      .not("comment", "is", null)
+      .neq("comment", ""),
   ]);
 
   const platformSummary =
     (summaryRes.data as PlatformAnalyticsSummary | null) ??
     makeFallbackPlatformSummary();
+
+  const rawFbSummary = platformSummary.feedback_summary;
+  const totalFbCount = Number(rawFbSummary?.total_count ?? 0);
+  const posCount =
+    typeof rawFbSummary?.positive_count === "number"
+      ? rawFbSummary.positive_count
+      : Number(rawFbSummary?.stars_4 ?? 0) + Number(rawFbSummary?.stars_5 ?? 0);
+  const posPct =
+    typeof rawFbSummary?.positive_pct === "number"
+      ? rawFbSummary.positive_pct
+      : totalFbCount > 0
+        ? Math.round((posCount / totalFbCount) * 100)
+        : 0;
+  const withNotesExact =
+    typeof rawFbSummary?.with_notes_count === "number"
+      ? rawFbSummary.with_notes_count
+      : (withNotesCountRes.count ?? 0);
+
+  const feedbackSummary: FeedbackSummaryStats = {
+    ...rawFbSummary,
+    total_count: totalFbCount,
+    avg_rating: Number(rawFbSummary?.avg_rating ?? 0),
+    positive_count: posCount,
+    positive_pct: posPct,
+    with_notes_count: withNotesExact,
+  };
 
   return (
     <SuperAdminClient
@@ -120,6 +156,7 @@ export default async function AdminPage() {
       platformSummary={platformSummary}
       messages={(messagesRes.data as ContactMessage[]) ?? []}
       feedback={(feedbackRes.data as MenuFeedback[]) ?? []}
+      feedbackSummary={feedbackSummary}
     />
   );
 }

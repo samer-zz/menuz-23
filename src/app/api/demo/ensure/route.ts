@@ -7,6 +7,7 @@ import {
   getRateLimitIdentifier,
   verifySameOrigin,
 } from "@/lib/security";
+import { seedRichShowcaseMenuIfEmpty } from "@/lib/demo-seed";
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
@@ -81,6 +82,11 @@ export async function POST(request: NextRequest) {
         .update({ is_active: true, is_demo: true })
         .eq("id", existing.id);
 
+      // Non-destructive: only seeds if the demo tenant currently has 0 categories & 0 items
+      await seedRichShowcaseMenuIfEmpty(admin, existing.id, {
+        isPlatformDemo: true,
+      });
+
       return NextResponse.json({ ok: true, slug: "demo", url: "/m/demo" });
     }
 
@@ -119,149 +125,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { data: catFast } = await admin
-      .from("categories")
-      .insert({
-        tenant_id: created.id,
-        name: "وجبات سريعة",
-        description: "برجر، بيتزا، ومقرمشات طازجة",
-        sort_order: 1,
-        is_active: true,
-      })
-      .select("id")
-      .single();
-
-    const { data: catDrinks } = await admin
-      .from("categories")
-      .insert({
-        tenant_id: created.id,
-        name: "مشروبات",
-        description: "قهوة مختصة وعصائر باردة",
-        sort_order: 2,
-        is_active: true,
-      })
-      .select("id")
-      .single();
-
-    if (catFast && catDrinks) {
-      await admin.from("menu_items").insert([
-        {
-          tenant_id: created.id,
-          category_id: catFast.id,
-          name: "برجر سماش كلاسيك دبل",
-          ingredients: "لحم طازج، جبن شيدر، خبز بريوش",
-          price: 1800,
-          image_url:
-            "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=900&q=80",
-          is_available: true,
-          is_featured: true,
-          featured_sort_order: 1,
-          badges: ["best_seller"],
-          sort_order: 1,
-          modifier_groups: [
-            {
-              id: "grp-burger-extras",
-              name: "إضافات اختيارية",
-              group_kind: "extra",
-              required: false,
-              selection_type: "multiple",
-              min_selection: 0,
-              max_selection: 3,
-              sort_order: 1,
-              options: [
-                {
-                  id: "opt-cheddar",
-                  name: "إضافة جبن شيدر",
-                  price_delta: 200,
-                  is_available: true,
-                  sort_order: 1,
-                },
-                {
-                  id: "opt-jalapeno",
-                  name: "شرائح هالبينو",
-                  price_delta: 100,
-                  is_available: true,
-                  sort_order: 2,
-                },
-              ],
-            },
-          ],
-        },
-        {
-          tenant_id: created.id,
-          category_id: catFast.id,
-          name: "بطاطس كرسبي مقرمشة",
-          ingredients: "بطاطس طازجة مقرمشة بلمسة بهارات",
-          price: 500,
-          image_url:
-            "https://images.unsplash.com/photo-1630384060421-cb20d0e0649d?auto=format&fit=crop&w=900&q=80",
-          is_available: true,
-          is_featured: false,
-          featured_sort_order: 0,
-          badges: ["best_seller"],
-          sort_order: 2,
-        },
-        {
-          tenant_id: created.id,
-          category_id: catDrinks.id,
-          name: "عصير مانجو طبيعي",
-          ingredients: "مانجو طازج 100%",
-          price: 500,
-          image_url:
-            "https://images.unsplash.com/photo-1546173159-315724a31696?auto=format&fit=crop&w=900&q=80",
-          is_available: true,
-          is_featured: true,
-          featured_sort_order: 2,
-          badges: ["best_seller"],
-          sort_order: 1,
-          variants: [
-            { id: "var-sm", name: "صغير", price: 500, is_available: true, sort_order: 1 },
-            { id: "var-md", name: "وسط", price: 700, is_available: true, sort_order: 2 },
-            { id: "var-lg", name: "كبير", price: 1000, is_available: true, sort_order: 3 },
-          ],
-        },
-        {
-          tenant_id: created.id,
-          category_id: catDrinks.id,
-          name: "كركديه مثلج بالنكهات",
-          ingredients: "كركديه بارد بنكهات فواكه طبيعية",
-          price: 600,
-          image_url:
-            "https://images.unsplash.com/photo-1556679343-c7306c1976bc?auto=format&fit=crop&w=900&q=80",
-          is_available: true,
-          is_featured: true,
-          featured_sort_order: 3,
-          badges: ["new"],
-          sort_order: 2,
-          modifier_groups: [
-            {
-              id: "grp-flavor",
-              name: "اختر النكهة",
-              group_kind: "flavor",
-              required: true,
-              selection_type: "single",
-              min_selection: 1,
-              max_selection: 1,
-              sort_order: 1,
-              options: [
-                { id: "opt-peach", name: "خوخ", price_delta: 0, is_available: true, sort_order: 1 },
-                { id: "opt-berry", name: "توت", price_delta: 0, is_available: true, sort_order: 2 },
-                { id: "opt-cherry", name: "كرز", price_delta: 0, is_available: true, sort_order: 3 },
-                { id: "opt-pineapple", name: "أناناس", price_delta: 0, is_available: true, sort_order: 4 },
-              ],
-            },
-          ],
-        },
-      ]);
-    }
-
-    await admin.from("wallets").insert({
-      tenant_id: created.id,
-      name: "جيب (نموذج تجريبي)",
-      account_number: "776951100",
-      account_name: "حساب مينوز التجريبي",
-      is_active: true,
-      sort_order: 1,
+    await seedRichShowcaseMenuIfEmpty(admin, created.id, {
+      isPlatformDemo: true,
     });
 
     return NextResponse.json({ ok: true, slug: "demo", url: "/m/demo" });

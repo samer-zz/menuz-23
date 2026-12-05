@@ -44,6 +44,7 @@ import { cn, formatArabicDate } from "@/lib/utils";
 import type {
   Category,
   ContactMessage,
+  FeedbackSummaryStats,
   MenuFeedback,
   MenuItem,
   Offer,
@@ -74,6 +75,7 @@ export function SuperAdminClient({
   platformSummary,
   messages: initialMessages,
   feedback: initialFeedback = [],
+  feedbackSummary: initialFeedbackSummary,
 }: {
   profile: Profile;
   tenants: Tenant[];
@@ -86,6 +88,7 @@ export function SuperAdminClient({
   platformSummary: PlatformAnalyticsSummary;
   messages: ContactMessage[];
   feedback?: MenuFeedback[];
+  feedbackSummary?: FeedbackSummaryStats;
 }) {
   const router = useRouter();
   const { theme, toggleTheme, toast } = useApp();
@@ -97,9 +100,15 @@ export function SuperAdminClient({
   const [messages, setMessages] = useState<ContactMessage[]>(initialMessages);
   const [feedbackList, setFeedbackList] =
     useState<MenuFeedback[]>(initialFeedback);
+  const [serverFeedbackSummary, setServerFeedbackSummary] =
+    useState<FeedbackSummaryStats | null>(
+      initialFeedbackSummary ?? platformSummary?.feedback_summary ?? null
+    );
   const [feedbackTenantFilter, setFeedbackTenantFilter] =
     useState<string>("all");
   const [feedbackRatingFilter, setFeedbackRatingFilter] =
+    useState<string>("all");
+  const [feedbackChannelFilter, setFeedbackChannelFilter] =
     useState<string>("all");
 
   const [mustChange, setMustChange] = useState(profile.must_change_password);
@@ -406,7 +415,30 @@ export function SuperAdminClient({
     toast("تم تحديث حالة الرسالة", "success");
   };
 
+  const refreshFeedbackFromServer = async (nextTenantId: string) => {
+    setFeedbackTenantFilter(nextTenantId);
+    try {
+      const qs = new URLSearchParams();
+      if (nextTenantId !== "all") {
+        qs.set("tenantId", nextTenantId);
+      }
+      const res = await fetch(`/api/menu-feedback?${qs.toString()}`);
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.ok) {
+        if (Array.isArray(json.feedback)) {
+          setFeedbackList(json.feedback as MenuFeedback[]);
+        }
+        if (json.summary) {
+          setServerFeedbackSummary(json.summary as FeedbackSummaryStats);
+        }
+      }
+    } catch {
+      // Keep local list if offline
+    }
+  };
+
   const deleteFeedbackItem = async (id: string) => {
+    const target = feedbackList.find((f) => f.id === id);
     const res = await fetch(
       `/api/menu-feedback?id=${encodeURIComponent(id)}`,
       { method: "DELETE" }
@@ -416,10 +448,31 @@ export function SuperAdminClient({
       return;
     }
     setFeedbackList((prev) => prev.filter((f) => f.id !== id));
+    if (target && serverFeedbackSummary) {
+      const prevTotal = Math.max(0, Number(serverFeedbackSummary.total_count) - 1);
+      const prevPos = Math.max(
+        0,
+        Number(serverFeedbackSummary.positive_count ?? 0) -
+          (target.rating >= 4 ? 1 : 0)
+      );
+      const prevNotes = Math.max(
+        0,
+        Number(serverFeedbackSummary.with_notes_count ?? 0) -
+          (target.comment && target.comment.trim().length > 0 ? 1 : 0)
+      );
+      setServerFeedbackSummary({
+        ...serverFeedbackSummary,
+        total_count: prevTotal,
+        positive_count: prevPos,
+        positive_pct:
+          prevTotal > 0 ? Math.round((prevPos / prevTotal) * 100) : 0,
+        with_notes_count: prevNotes,
+      });
+    }
     toast("تم حذف التقييم", "info");
   };
 
-  // Computed Menu Feedback stats (Super Admin exclusive)
+  // Computed Menu Feedback stats (Super Admin exclusive — uses full-table summary when rating/channel sub-filters are 'all')
   const feedbackStats = useMemo(() => {
     const filtered = feedbackList.filter((f) => {
       if (
@@ -434,8 +487,46 @@ export function SuperAdminClient({
       ) {
         return false;
       }
+      if (
+        feedbackChannelFilter !== "all" &&
+        f.share_channel !== feedbackChannelFilter
+      ) {
+        return false;
+      }
       return true;
     });
+
+    const hasSubFilter =
+      feedbackRatingFilter !== "all" || feedbackChannelFilter !== "all";
+
+    if (!hasSubFilter && serverFeedbackSummary) {
+      const totalCount = Number(serverFeedbackSummary.total_count ?? 0);
+      const avg = Number(serverFeedbackSummary.avg_rating ?? 0);
+      const posCount =
+        typeof serverFeedbackSummary.positive_count === "number"
+          ? serverFeedbackSummary.positive_count
+          : Number(serverFeedbackSummary.stars_4 ?? 0) +
+            Number(serverFeedbackSummary.stars_5 ?? 0);
+      const positivePct =
+        typeof serverFeedbackSummary.positive_pct === "number"
+          ? serverFeedbackSummary.positive_pct
+          : totalCount > 0
+            ? Math.round((posCount / totalCount) * 100)
+            : 0;
+      const withNotes =
+        typeof serverFeedbackSummary.with_notes_count === "number"
+          ? serverFeedbackSummary.with_notes_count
+          : filtered.filter((f) => f.comment && f.comment.trim().length > 0)
+              .length;
+
+      return {
+        filtered,
+        count: totalCount,
+        avg: Math.round(avg * 10) / 10,
+        positivePct,
+        withNotes,
+      };
+    }
 
     const count = filtered.length;
     const avg =
@@ -454,7 +545,13 @@ export function SuperAdminClient({
     ).length;
 
     return { filtered, count, avg, positivePct, withNotes };
-  }, [feedbackList, feedbackTenantFilter, feedbackRatingFilter]);
+  }, [
+    feedbackList,
+    feedbackTenantFilter,
+    feedbackRatingFilter,
+    feedbackChannelFilter,
+    serverFeedbackSummary,
+  ]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -539,7 +636,9 @@ export function SuperAdminClient({
               },
               {
                 key: "feedback",
-                label: `تقييمات المنيو (${feedbackList.length})`,
+                label: `تقييمات المنيو (${
+                  serverFeedbackSummary?.total_count ?? feedbackList.length
+                })`,
                 icon: Star,
               },
               {
@@ -603,7 +702,9 @@ export function SuperAdminClient({
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={feedbackTenantFilter}
-                  onChange={(e) => setFeedbackTenantFilter(e.target.value)}
+                  onChange={(e) => {
+                    void refreshFeedbackFromServer(e.target.value);
+                  }}
                   className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
                 >
                   <option value="all">جميع الجهات</option>
@@ -625,6 +726,16 @@ export function SuperAdminClient({
                   <option value="3">3 نجوم ★★★</option>
                   <option value="2">نجمتان ★★</option>
                   <option value="1">نجمة واحدة ★</option>
+                </select>
+
+                <select
+                  value={feedbackChannelFilter}
+                  onChange={(e) => setFeedbackChannelFilter(e.target.value)}
+                  className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
+                >
+                  <option value="all">جميع القنوات</option>
+                  <option value="whatsapp">عبر واتساب</option>
+                  <option value="sms">عبر رسالة SMS</option>
                 </select>
               </div>
             </div>

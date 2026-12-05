@@ -11,6 +11,7 @@ import {
   ExternalLink,
   MessageCircle,
   MessageSquare,
+  RotateCcw,
   Send,
   Sparkles,
   Utensils,
@@ -25,6 +26,7 @@ export interface PostShareSession {
   channel: "whatsapp" | "sms";
   invoiceText: string;
   targetUrl: string;
+  customerPhone?: string | null;
   hasAttachedProof?: boolean;
   proofSharedNatively?: boolean;
   proofObjectUrl?: string | null;
@@ -77,6 +79,7 @@ export function ThankYouFeedbackModal({
   onConfirmShareCompleted,
   onCancelBeforeSend,
   onCloseAfterThankYou,
+  onRestoreOrder,
 }: {
   open: boolean;
   session: PostShareSession | null;
@@ -87,6 +90,7 @@ export function ThankYouFeedbackModal({
   onConfirmShareCompleted: () => void;
   onCancelBeforeSend: () => void;
   onCloseAfterThankYou: () => void;
+  onRestoreOrder?: () => void;
 }) {
   const [mounted, setMounted] = useState(false);
   const [copiedInvoice, setCopiedInvoice] = useState(false);
@@ -157,6 +161,8 @@ export function ThankYouFeedbackModal({
       tenantId,
       rating,
       comment: comment.trim() || null,
+      customerPhone: session?.customerPhone || null,
+      shareChannel: session?.channel ?? null,
     });
 
     setSubmitting(false);
@@ -510,24 +516,40 @@ export function ThankYouFeedbackModal({
               </div>
 
               {/* Subtle Footer Controls */}
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleCopyInvoice}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-brand-orange transition"
-                >
-                  {copiedInvoice ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      <span className="text-emerald-500">تم نسخ الفاتورة</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>نسخ الفاتورة احتياطياً</span>
-                    </>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleCopyInvoice}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-brand-orange transition"
+                  >
+                    {copiedInvoice ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        <span className="text-emerald-500">تم نسخ الفاتورة</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>نسخ الفاتورة احتياطياً</span>
+                      </>
+                    )}
+                  </button>
+
+                  {onRestoreOrder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCloseAfterThankYou();
+                        onRestoreOrder();
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-brand-orange transition"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>استعادة السلة</span>
+                    </button>
                   )}
-                </button>
+                </div>
 
                 <button
                   type="button"

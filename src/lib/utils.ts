@@ -51,7 +51,10 @@ export function formatArabicDate(dateStr: string | number | Date): string {
   }
 }
 
-export function normalizePhoneForWhatsApp(phone: string): string {
+export function normalizePhoneForWhatsApp(
+  phone: string | null | undefined
+): string {
+  if (!phone) return "";
   const digits = phone.replace(/[^\d]/g, "");
   if (digits.startsWith("00")) return digits.slice(2);
   if (digits.startsWith("967")) return digits;
@@ -59,7 +62,8 @@ export function normalizePhoneForWhatsApp(phone: string): string {
   return digits;
 }
 
-export function normalizePhoneForSms(phone: string): string {
+export function normalizePhoneForSms(phone: string | null | undefined): string {
+  if (!phone) return "";
   const cleaned = phone.trim().replace(/[^\d+]/g, "");
   if (cleaned.startsWith("+")) return cleaned;
   const digits = cleaned.replace(/[^\d]/g, "");
@@ -148,6 +152,8 @@ export interface InvoiceFormatPayload {
   isOffline?: boolean;
 }
 
+export type CartOrderPayload = InvoiceFormatPayload;
+
 export function formatInvoiceMessage(payload: InvoiceFormatPayload): string {
   const lines = payload.items
     .map((i, idx) => {
@@ -180,6 +186,9 @@ export function formatInvoiceMessage(payload: InvoiceFormatPayload): string {
       ? "💵 *الدفع:* نقداً عند الاستلام"
       : [
           `💳 *الدفع:* محفظة إلكترونية (${payload.walletName ?? "محفظة"})`,
+          payload.walletAccount?.trim()
+            ? `🏦 *حساب التحويل:* ${payload.walletAccount.trim()}`
+            : null,
           payload.transactionRef?.trim()
             ? `🔢 *رقم العملية:* ${payload.transactionRef.trim()}`
             : null,
@@ -221,16 +230,21 @@ export function formatInvoiceMessage(payload: InvoiceFormatPayload): string {
     .join("\n");
 }
 
-export function buildWhatsAppUrl(phone: string, message: string): string {
+export function buildWhatsAppUrl(
+  phone: string | null | undefined,
+  message: string
+): string {
   const normalized = normalizePhoneForWhatsApp(phone);
-  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
+  return normalized
+    ? `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`
+    : `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
 
 /**
  * Builds an RFC-5724 cross-platform `sms:` URI (Android + iOS).
  */
 export function buildSmsUrl(
-  phone: string,
+  phone: string | null | undefined,
   message: string,
   isIos = false
 ): string {

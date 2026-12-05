@@ -21,7 +21,16 @@ const reorderSchema = z
         "معرفات مكررة في قائمة الترتيب"
       ),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.entityType === "category_items" && !val.categoryId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["categoryId"],
+        message: "معرف القسم مطلوب عند إعادة ترتيب أصناف القسم",
+      });
+    }
+  });
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
@@ -62,7 +71,10 @@ export async function POST(request: NextRequest) {
   const parsed = reorderSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "بيانات الترتيب غير صالحة" },
+      {
+        error:
+          parsed.error.issues[0]?.message || "بيانات الترتيب غير صالحة",
+      },
       { status: 400 }
     );
   }
@@ -74,11 +86,79 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "غير مصرح لهذه الجهة" }, { status: 403 });
   }
 
-  const { data, error } = await supabase.rpc("reorder_tenant_entities", {
+  // Strict category & tenant item ownership validation for category_items
+  if (parsed.data.entityType === "category_items" && parsed.data.categoryId) {
+    const { data: catRow } = await supabase
+      .from("categories")
+      .select("id")
+      .eq("id", parsed.data.categoryId)
+      .eq("tenant_id", parsed.data.tenantId)
+      .maybeSingle();
+
+    if (!catRow) {
+      return NextResponse.json(
+        { error: "القسم المحدد لا يتبع هذه الجهة" },
+        { status: 400 }
+      );
+    }
+
+    const { data: matchingItems, error: itemsCheckErr } = await supabase
+      .from("menu_items")
+      .select("id")
+      .eq("tenant_id", parsed.data.tenantId)
+      .eq("category_id", parsed.data.categoryId)
+      .in("id", parsed.data.orderedIds);
+
+    if (
+      itemsCheckErr ||
+      !matchingItems ||
+      matchingItems.length !== parsed.data.orderedIds.length
+    ) {
+      return NextResponse.json(
+        { error: "جميع الأصناف المرتبة يجب أن تتبع نفس القسم والجهة" },
+        { status: 400 }
+      );
+    }
+  }
+
+  // Strict featured status & tenant ownership validation for featured_items
+  if (parsed.data.entityType === "featured_items") {
+    const { data: featuredRows, error: featCheckErr } = await supabase
+      .from("menu_items")
+      .select("id")
+      .eq("tenant_id", parsed.data.tenantId)
+      .eq("is_featured", true)
+      .in("id", parsed.data.orderedIds);
+
+    if (
+      featCheckErr ||
+      !featuredRows ||
+      featuredRows.length !== parsed.data.orderedIds.length
+    ) {
+      return NextResponse.json(
+        { error: "جميع الأصناف في ترتيب المميزة يجب أن تكون مميزة وتتبع نفس الجهة" },
+        { status: 400 }
+      );
+    }
+  }
+
+  let { data, error } = await supabase.rpc("reorder_tenant_entities", {
     p_tenant_id: parsed.data.tenantId,
     p_entity_type: parsed.data.entityType,
     p_ordered_ids: parsed.data.orderedIds,
+    p_category_id: parsed.data.categoryId ?? null,
   });
+
+  // Backward-compatible fallback if migration 009 (4-arg RPC) is not yet applied
+  if (error?.code === "PGRST202") {
+    const fallbackRes = await supabase.rpc("reorder_tenant_entities", {
+      p_tenant_id: parsed.data.tenantId,
+      p_entity_type: parsed.data.entityType,
+      p_ordered_ids: parsed.data.orderedIds,
+    });
+    data = fallbackRes.data;
+    error = fallbackRes.error;
+  }
 
   if (error) {
     const status = error.code === "42501" ? 403 : 400;
