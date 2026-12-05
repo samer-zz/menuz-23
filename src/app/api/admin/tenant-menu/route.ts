@@ -35,12 +35,14 @@ export async function GET(request: NextRequest) {
         .from("categories")
         .select("*")
         .eq("tenant_id", tenantId)
-        .order("sort_order", { ascending: true }),
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true }),
       supabase
         .from("menu_items")
         .select("*")
         .eq("tenant_id", tenantId)
-        .order("sort_order", { ascending: true }),
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true }),
       supabase
         .from("offers")
         .select("*")

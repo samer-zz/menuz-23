@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -26,6 +26,7 @@ import {
   Moon,
   FlaskConical,
   Search,
+  Star,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -41,11 +42,12 @@ import { QrGeneratorModal } from "@/components/dashboard/qr-generator-modal";
 import { TenantMenuManager } from "@/components/dashboard/tenant-menu-manager";
 import { cn, formatArabicDate } from "@/lib/utils";
 import type {
-  AnalyticsEvent,
   Category,
   ContactMessage,
+  MenuFeedback,
   MenuItem,
   Offer,
+  PlatformAnalyticsSummary,
   Profile,
   Tenant,
   TenantNotification,
@@ -55,6 +57,7 @@ import type {
 type AdminTab =
   | "overview"
   | "tenants"
+  | "feedback"
   | "accounts"
   | "messages"
   | "security";
@@ -68,8 +71,9 @@ export function SuperAdminClient({
   offers: initialOffers = [],
   wallets: initialWallets = [],
   notifications: initialNotifications = [],
-  events,
+  platformSummary,
   messages: initialMessages,
+  feedback: initialFeedback = [],
 }: {
   profile: Profile;
   tenants: Tenant[];
@@ -79,8 +83,9 @@ export function SuperAdminClient({
   offers?: Offer[];
   wallets?: Wallet[];
   notifications?: TenantNotification[];
-  events: AnalyticsEvent[];
+  platformSummary: PlatformAnalyticsSummary;
   messages: ContactMessage[];
+  feedback?: MenuFeedback[];
 }) {
   const router = useRouter();
   const { theme, toggleTheme, toast } = useApp();
@@ -90,6 +95,13 @@ export function SuperAdminClient({
   const [tenants, setTenants] = useState<Tenant[]>(initialTenants);
   const [profiles, setProfiles] = useState<Profile[]>(initialProfiles);
   const [messages, setMessages] = useState<ContactMessage[]>(initialMessages);
+  const [feedbackList, setFeedbackList] =
+    useState<MenuFeedback[]>(initialFeedback);
+  const [feedbackTenantFilter, setFeedbackTenantFilter] =
+    useState<string>("all");
+  const [feedbackRatingFilter, setFeedbackRatingFilter] =
+    useState<string>("all");
+
   const [mustChange, setMustChange] = useState(profile.must_change_password);
   const [qrTenant, setQrTenant] = useState<Tenant | null>(null);
   const [managingTenant, setManagingTenant] = useState<Tenant | null>(null);
@@ -149,6 +161,7 @@ export function SuperAdminClient({
   const [tTextColor, setTTextColor] = useState("");
   const [tCardColor, setTCardColor] = useState("");
   const [tCurrency, setTCurrency] = useState("ر.ي");
+  const [tTimezone, setTTimezone] = useState("Asia/Aden");
   const [tSuspendedMsg, setTSuspendedMsg] = useState(
     "نعتذر، هذا المنيو متوقف مؤقتاً للصيانة والتحديث."
   );
@@ -160,7 +173,9 @@ export function SuperAdminClient({
   const [uEmail, setUEmail] = useState("");
   const [uPassword, setUPassword] = useState("");
   const [uFullName, setUFullName] = useState("");
-  const [uRole, setURole] = useState<"client_admin" | "super_admin">("client_admin");
+  const [uRole, setURole] = useState<"client_admin" | "super_admin">(
+    "client_admin"
+  );
   const [uTenantId, setUTenantId] = useState(initialTenants[0]?.id || "");
   const [creatingUser, setCreatingUser] = useState(false);
 
@@ -229,6 +244,7 @@ export function SuperAdminClient({
     setTTextColor("");
     setTCardColor("");
     setTCurrency("ر.ي");
+    setTTimezone("Asia/Aden");
     setTSuspendedMsg("نعتذر، هذا المنيو متوقف مؤقتاً للصيانة والتحديث.");
     setTSeedDemo(false);
     setTenantModalOpen(true);
@@ -252,6 +268,7 @@ export function SuperAdminClient({
     setTTextColor(t.text_color || "");
     setTCardColor(t.card_color || "");
     setTCurrency(t.currency || "ر.ي");
+    setTTimezone(t.timezone || "Asia/Aden");
     setTSuspendedMsg(t.suspended_message || "");
     setTenantModalOpen(true);
   };
@@ -284,6 +301,7 @@ export function SuperAdminClient({
           ? tCardColor.trim()
           : null,
         currency: tCurrency,
+        timezone: tTimezone || "Asia/Aden",
         suspended_message: tSuspendedMsg,
         ...(!editingTenant ? { seedDemoTemplate: tSeedDemo } : {}),
       };
@@ -388,6 +406,56 @@ export function SuperAdminClient({
     toast("تم تحديث حالة الرسالة", "success");
   };
 
+  const deleteFeedbackItem = async (id: string) => {
+    const res = await fetch(
+      `/api/menu-feedback?id=${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+    if (!res.ok) {
+      toast("تعذر حذف التقييم", "error");
+      return;
+    }
+    setFeedbackList((prev) => prev.filter((f) => f.id !== id));
+    toast("تم حذف التقييم", "info");
+  };
+
+  // Computed Menu Feedback stats (Super Admin exclusive)
+  const feedbackStats = useMemo(() => {
+    const filtered = feedbackList.filter((f) => {
+      if (
+        feedbackTenantFilter !== "all" &&
+        f.tenant_id !== feedbackTenantFilter
+      ) {
+        return false;
+      }
+      if (
+        feedbackRatingFilter !== "all" &&
+        String(f.rating) !== feedbackRatingFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const count = filtered.length;
+    const avg =
+      count > 0
+        ? Math.round(
+            (filtered.reduce((acc, f) => acc + Number(f.rating || 0), 0) /
+              count) *
+              10
+          ) / 10
+        : 0;
+    const positiveCount = filtered.filter((f) => f.rating >= 4).length;
+    const positivePct =
+      count > 0 ? Math.round((positiveCount / count) * 100) : 0;
+    const withNotes = filtered.filter(
+      (f) => f.comment && f.comment.trim().length > 0
+    ).length;
+
+    return { filtered, count, avg, positivePct, withNotes };
+  }, [feedbackList, feedbackTenantFilter, feedbackRatingFilter]);
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Header */}
@@ -459,10 +527,31 @@ export function SuperAdminClient({
         <div className="flex flex-wrap gap-2">
           {(
             [
-              { key: "overview", label: "الإحصائيات والمقارنة", icon: BarChart3 },
-              { key: "tenants", label: `الجهات (${tenants.length})`, icon: Building2 },
-              { key: "accounts", label: `الحسابات (${profiles.length})`, icon: Users },
-              { key: "messages", label: `رسائل التواصل (${messages.length})`, icon: MessageSquare },
+              {
+                key: "overview",
+                label: "الإحصائيات والمقارنة",
+                icon: BarChart3,
+              },
+              {
+                key: "tenants",
+                label: `الجهات (${tenants.length})`,
+                icon: Building2,
+              },
+              {
+                key: "feedback",
+                label: `تقييمات المنيو (${feedbackList.length})`,
+                icon: Star,
+              },
+              {
+                key: "accounts",
+                label: `الحسابات (${profiles.length})`,
+                icon: Users,
+              },
+              {
+                key: "messages",
+                label: `رسائل التواصل (${messages.length})`,
+                icon: MessageSquare,
+              },
               { key: "security", label: "حسابي", icon: KeyRound },
             ] as const
           ).map((t) => (
@@ -489,10 +578,185 @@ export function SuperAdminClient({
         {/* OVERVIEW */}
         {tab === "overview" && (
           <AnalyticsCharts
-            events={events}
+            initialSummary={platformSummary}
+            scope="platform"
             items={initialItems}
-            tenants={tenants}
           />
+        )}
+
+        {/* SUPER ADMIN EXCLUSIVE: MENU EXPERIENCE FEEDBACK */}
+        {tab === "feedback" && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-extrabold flex items-center gap-2">
+                  <Star className="w-5 h-5 text-amber-400 fill-amber-400" />
+                  <span>تقييمات ومقترحات تجربة المنيو (MENUZ)</span>
+                </h2>
+                <p className="text-xs text-slate-400">
+                  هذا التبويب سري وحصري لمدير المنصة فقط ولا يظهر إطلاقاً لمدراء
+                  الجهات.
+                </p>
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={feedbackTenantFilter}
+                  onChange={(e) => setFeedbackTenantFilter(e.target.value)}
+                  className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
+                >
+                  <option value="all">جميع الجهات</option>
+                  {tenants.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name_ar}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={feedbackRatingFilter}
+                  onChange={(e) => setFeedbackRatingFilter(e.target.value)}
+                  className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
+                >
+                  <option value="all">جميع التقييمات (1★ - 5★)</option>
+                  <option value="5">5 نجوم ★★★★★</option>
+                  <option value="4">4 نجوم ★★★★</option>
+                  <option value="3">3 نجوم ★★★</option>
+                  <option value="2">نجمتان ★★</option>
+                  <option value="1">نجمة واحدة ★</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Feedback KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="rounded-2xl p-4 glass-panel">
+                <p className="text-xs text-slate-400 font-bold">
+                  إجمالي التقييمات
+                </p>
+                <p className="text-2xl font-extrabold mt-1">
+                  {feedbackStats.count}
+                </p>
+              </div>
+              <div className="rounded-2xl p-4 glass-panel">
+                <p className="text-xs text-slate-400 font-bold">
+                  متوسط التقييم العام
+                </p>
+                <p className="text-2xl font-extrabold mt-1 text-amber-400">
+                  {feedbackStats.avg} / 5
+                </p>
+              </div>
+              <div className="rounded-2xl p-4 glass-panel">
+                <p className="text-xs text-slate-400 font-bold">
+                  نسبة الرضا الإيجابي (4★+)
+                </p>
+                <p className="text-2xl font-extrabold mt-1 text-emerald-500">
+                  {feedbackStats.positivePct}%
+                </p>
+              </div>
+              <div className="rounded-2xl p-4 glass-panel">
+                <p className="text-xs text-slate-400 font-bold">
+                  مقترحات مكتوبة للتطوير
+                </p>
+                <p className="text-2xl font-extrabold mt-1 text-sky-400">
+                  {feedbackStats.withNotes}
+                </p>
+              </div>
+            </div>
+
+            {/* Feedback List */}
+            {feedbackStats.filtered.length === 0 ? (
+              <div className="rounded-3xl p-10 text-center glass-panel text-sm text-slate-400">
+                لا توجد تقييمات مطابقة للفلتر المحدد حالياً.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {feedbackStats.filtered.map((fb) => {
+                  const matchedTenant = tenants.find(
+                    (t) => t.id === fb.tenant_id
+                  );
+                  const tName =
+                    fb.tenants?.name_ar || matchedTenant?.name_ar || "جهة غير معروفة";
+                  const tSlugRef =
+                    fb.tenants?.slug || matchedTenant?.slug || "";
+
+                  return (
+                    <div
+                      key={fb.id}
+                      className="rounded-2xl p-4 sm:p-5 glass-panel flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                    >
+                      <div className="space-y-2 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          {/* Stars */}
+                          <div className="inline-flex items-center gap-0.5">
+                            {[1, 2, 3, 4, 5].map((s) => (
+                              <Star
+                                key={s}
+                                className={cn(
+                                  "w-4 h-4",
+                                  s <= fb.rating
+                                    ? "text-amber-400 fill-amber-400"
+                                    : "text-slate-600"
+                                )}
+                              />
+                            ))}
+                          </div>
+
+                          <span className="text-xs font-extrabold text-brand-orange">
+                            {tName}
+                          </span>
+                          {tSlugRef && (
+                            <Link
+                              href={`/m/${tSlugRef}`}
+                              target="_blank"
+                              className="text-[11px] font-mono text-slate-400 hover:text-brand-orange"
+                              dir="ltr"
+                            >
+                              /m/{tSlugRef}
+                            </Link>
+                          )}
+
+                          {fb.share_channel && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/12 text-emerald-400">
+                              {fb.share_channel === "whatsapp"
+                                ? "عبر واتساب"
+                                : fb.share_channel === "sms"
+                                ? "عبر رسالة SMS"
+                                : "عام"}
+                            </span>
+                          )}
+                        </div>
+
+                        {fb.comment ? (
+                          <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200 bg-slate-100/70 dark:bg-white/[0.04] rounded-xl p-3 border border-navy-700/10 dark:border-white/5">
+                            {fb.comment}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-slate-400 italic">
+                            تقييم بالنجوم بدون ملاحظة نصية
+                          </p>
+                        )}
+
+                        <p className="text-[11px] text-slate-400">
+                          {formatArabicDate(fb.created_at)}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => deleteFeedbackItem(fb.id)}
+                        className="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10 self-end sm:self-start shrink-0"
+                        title="حذف التقييم"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
         {/* TENANTS CRUD OR SUB-MENU MANAGEMENT */}
@@ -506,7 +770,7 @@ export function SuperAdminClient({
                     <p className="text-xs text-slate-400">
                       تعديل منيو الجهة بصلاحية Super Admin
                     </p>
-                    <h2 className="font-black text-lg">
+                    <h2 className="font-extrabold text-lg">
                       {managingTenant.name_ar} (/m/{managingTenant.slug})
                     </h2>
                   </div>
@@ -599,7 +863,7 @@ export function SuperAdminClient({
                 <div className="space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-xl font-black">
+                      <h2 className="text-xl font-extrabold">
                         إدارة الجهات والمطاعم ({filteredTenants.length})
                       </h2>
                       <p className="text-xs text-slate-400">
@@ -654,21 +918,23 @@ export function SuperAdminClient({
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
                             {t.logo_url ? (
-                              <Image
-                                src={t.logo_url}
-                                alt={t.name_ar}
-                                width={54}
-                                height={54}
-                                className="w-14 h-14 rounded-2xl object-cover border border-brand-orange/30 shrink-0"
-                              />
+                              <div className="w-14 h-14 rounded-2xl bg-white/95 p-1.5 border border-brand-orange/30 flex items-center justify-center shrink-0 overflow-hidden">
+                                <Image
+                                  src={t.logo_url}
+                                  alt={t.name_ar}
+                                  width={54}
+                                  height={54}
+                                  className="w-full h-full object-contain"
+                                />
+                              </div>
                             ) : (
-                              <div className="w-14 h-14 rounded-2xl bg-navy-700 flex items-center justify-center font-black text-brand-orange text-xl shrink-0">
+                              <div className="w-14 h-14 rounded-2xl bg-navy-700 flex items-center justify-center font-extrabold text-brand-orange text-xl shrink-0">
                                 {t.name_ar.slice(0, 1)}
                               </div>
                             )}
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <h3 className="font-black text-lg truncate">
+                                <h3 className="font-extrabold text-lg truncate">
                                   {t.name_ar}
                                 </h3>
                                 {t.is_demo && (
@@ -899,7 +1165,7 @@ export function SuperAdminClient({
         {/* CONTACT MESSAGES */}
         {tab === "messages" && (
           <div className="space-y-3">
-            <h2 className="text-xl font-black">طلبات الخدمة والاستفسارات</h2>
+            <h2 className="text-xl font-extrabold">طلبات الخدمة والاستفسارات</h2>
             {messages.length === 0 ? (
               <div className="rounded-3xl p-10 text-center glass-panel text-slate-400">
                 لا توجد رسائل واردة حتى الآن.
@@ -919,10 +1185,15 @@ export function SuperAdminClient({
                         </span>
                       )}
                     </div>
-                    <p dir="ltr" className="text-xs font-mono text-brand-amber w-fit">
+                    <p
+                      dir="ltr"
+                      className="text-xs font-mono text-brand-amber w-fit"
+                    >
                       {m.phone}
                     </p>
-                    <p className="text-sm text-slate-300">{m.message}</p>
+                    <p className="text-sm text-slate-500 dark:text-slate-300">
+                      {m.message}
+                    </p>
                     <p className="text-[11px] text-slate-400">
                       {formatArabicDate(m.created_at)}
                     </p>
@@ -969,7 +1240,7 @@ export function SuperAdminClient({
             className="max-w-2xl w-full rounded-3xl p-6 glass-panel bg-white dark:bg-[#071A38] space-y-4 my-8"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-black text-lg">
+              <h3 className="font-extrabold text-lg">
                 {editingTenant
                   ? `تعديل هوية: ${editingTenant.name_ar}`
                   : "إضافة جهة جديدة"}
@@ -1027,7 +1298,7 @@ export function SuperAdminClient({
                 dir="ltr"
                 value={tPhone}
                 onChange={(e) => setTPhone(e.target.value)}
-                placeholder="رقم الهاتف"
+                placeholder="رقم الهاتف / SMS"
                 className="rounded-xl px-3 py-2.5 text-sm text-right bg-slate-100 dark:bg-navy-900 border border-white/15"
               />
               <input
@@ -1067,56 +1338,68 @@ export function SuperAdminClient({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-bold">إنستغرام</label>
+                <label className="text-xs font-bold">المنطقة الزمنية</label>
                 <input
                   dir="ltr"
-                  value={tInstagram}
-                  onChange={(e) => setTInstagram(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 text-sm bg-slate-100 dark:bg-navy-900 border border-white/15"
+                  value={tTimezone}
+                  onChange={(e) => setTTimezone(e.target.value)}
+                  placeholder="Asia/Aden"
+                  className="w-full rounded-xl px-3 py-2 text-xs font-mono bg-slate-100 dark:bg-navy-900 border border-white/15"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-400">
-                  لون الخلفية المخصص (اختياري #hex)
+                  إنستغرام
+                </label>
+                <input
+                  dir="ltr"
+                  value={tInstagram}
+                  onChange={(e) => setTInstagram(e.target.value)}
+                  className="w-full rounded-xl px-3 py-2 text-xs bg-slate-100 dark:bg-navy-900 border border-white/15"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">
+                  لون الخلفية (#hex)
                 </label>
                 <input
                   dir="ltr"
                   value={tBgColor}
                   onChange={(e) => setTBgColor(e.target.value)}
-                  placeholder="تلقائي حسب الشعار"
+                  placeholder="تلقائي"
                   className="w-full rounded-xl px-3 py-2 text-xs bg-slate-100 dark:bg-navy-900 border border-white/15"
                 />
               </div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-400">
-                  لون النص المخصص (اختياري #hex)
+                  لون النص (#hex)
                 </label>
                 <input
                   dir="ltr"
                   value={tTextColor}
                   onChange={(e) => setTTextColor(e.target.value)}
-                  placeholder="تلقائي مع فحص التباين"
+                  placeholder="تلقائي"
                   className="w-full rounded-xl px-3 py-2 text-xs bg-slate-100 dark:bg-navy-900 border border-white/15"
                 />
               </div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-400">
-                  لون البطاقات المخصص (اختياري #hex)
+                  لون البطاقات (#hex)
                 </label>
                 <input
                   dir="ltr"
                   value={tCardColor}
                   onChange={(e) => setTCardColor(e.target.value)}
-                  placeholder="تلقائي متناسق"
+                  placeholder="تلقائي"
                   className="w-full rounded-xl px-3 py-2 text-xs bg-slate-100 dark:bg-navy-900 border border-white/15"
                 />
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/30 cursor-pointer">
                 <Upload className="w-4 h-4" />
                 <span>{tLogoUrl ? "تغيير الشعار ✓" : "رفع شعار الجهة"}</span>
@@ -1132,6 +1415,19 @@ export function SuperAdminClient({
                   }}
                 />
               </label>
+
+              {tLogoUrl && (
+                <div className="w-11 h-11 rounded-xl bg-white p-1 border border-brand-orange/30 flex items-center justify-center">
+                  <Image
+                    src={tLogoUrl}
+                    alt="معاينة الشعار"
+                    width={40}
+                    height={40}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              )}
+
               <label className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/30 cursor-pointer">
                 <Upload className="w-4 h-4" />
                 <span>{tCoverUrl ? "تغيير الغلاف ✓" : "رفع صورة الغلاف"}</span>
@@ -1184,7 +1480,10 @@ export function SuperAdminClient({
       )}
 
       {qrTenant && (
-        <QrGeneratorModal tenant={qrTenant} onClose={() => setQrTenant(null)} />
+        <QrGeneratorModal
+          tenant={qrTenant}
+          onClose={() => setQrTenant(null)}
+        />
       )}
     </div>
   );

@@ -1,409 +1,521 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Download,
   Smartphone,
-  X,
   Share,
+  PlusSquare,
   CheckCircle2,
-  Sparkles,
-  Info,
+  X,
+  ExternalLink,
 } from "lucide-react";
-import { AnimatePresence, motion } from "framer-motion";
-import { useApp } from "@/components/providers/theme-provider";
-import { MenuzLogo } from "@/components/ui/brand-logo";
-import { cn } from "@/lib/utils";
+import { sendOrQueueAnalyticsEvent } from "@/lib/offline-store";
+import { generateClientUuid } from "@/lib/utils";
 
-interface BeforeInstallPromptEvent extends Event {
+export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
-function isRunningStandaloneForTenant(tenantSlug?: string): {
-  isStandalone: boolean;
-  matchesCurrentTenant: boolean;
-} {
-  if (typeof window === "undefined") {
-    return { isStandalone: false, matchesCurrentTenant: false };
+declare global {
+  interface Window {
+    __menuzDeferredPrompt?: BeforeInstallPromptEvent | null;
+    __menuzDeferredPromptPath?: string | null;
   }
-  const isStandalone =
+}
+
+function isStandaloneMode(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
     window.matchMedia("(display-mode: standalone)").matches ||
-    // @ts-expect-error Safari standalone flag
-    window.navigator.standalone === true;
+    window.matchMedia("(display-mode: fullscreen)").matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
 
-  if (!isStandalone) {
-    return { isStandalone: false, matchesCurrentTenant: false };
+function detectEnvironment() {
+  if (typeof window === "undefined") {
+    return {
+      isIos: false,
+      isAndroid: false,
+      isInAppBrowser: false,
+      isChromiumLike: false,
+    };
   }
+  const ua = window.navigator.userAgent || "";
+  const isIos =
+    /iphone|ipad|ipod/i.test(ua) ||
+    (window.navigator.platform === "MacIntel" &&
+      window.navigator.maxTouchPoints > 1);
+  const isAndroid = /android/i.test(ua);
+  const isInAppBrowser =
+    /FBAN|FBAV|Instagram|Line\/|Twitter|TikTok|Snapchat|WhatsApp|WV\)/i.test(
+      ua
+    );
+  const isChromiumLike =
+    /Chrome|CriOS|Edg|SamsungBrowser|OPR/i.test(ua) && !isIos;
+  return { isIos, isAndroid, isInAppBrowser, isChromiumLike };
+}
 
-  if (!tenantSlug) {
-    return { isStandalone: true, matchesCurrentTenant: window.location.pathname === "/" };
+function recordTenantPwaInstallOnce(
+  tenantId: string | undefined,
+  source: "appinstalled" | "standalone_launch"
+) {
+  if (typeof window === "undefined" || !tenantId) return;
+  const storageKey = `menuz_pwa_installed_v51_${tenantId}`;
+  try {
+    const existingEventId = localStorage.getItem(storageKey);
+    if (existingEventId) return;
+    const eventId = generateClientUuid();
+    localStorage.setItem(storageKey, eventId);
+    void sendOrQueueAnalyticsEvent({
+      eventId,
+      tenantId,
+      eventType: "pwa_install",
+      metadata: { install_source: source },
+    });
+  } catch {
+    // Ignore private-mode storage errors
   }
-
-  const normalized = `/m/${tenantSlug.toLowerCase()}`;
-  const currentPath = window.location.pathname.toLowerCase();
-  return {
-    isStandalone: true,
-    matchesCurrentTenant:
-      currentPath === normalized || currentPath.startsWith(`${normalized}/`),
-  };
 }
 
 export function PwaInstallButton({
-  className,
-  variant = "outline",
-  appTitle,
+  tenantName,
   tenantId,
-  tenantSlug,
-  label = "تثبيت التطبيق",
+  accentColor,
+  compact = false,
 }: {
-  className?: string;
-  variant?: "outline" | "solid" | "subtle";
-  appTitle?: string;
+  tenantName?: string;
   tenantId?: string;
-  tenantSlug?: string;
-  label?: string;
+  accentColor?: string;
+  compact?: boolean;
 }) {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
-  const [isCurrentTenantStandalone, setIsCurrentTenantStandalone] =
-    useState(false);
-  const [isOtherStandalone, setIsOtherStandalone] = useState(false);
-  const [isIos, setIsIos] = useState(false);
+  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const { toast } = useApp();
-
-  const installFlagKey = tenantId
-    ? `menuz-pwa-installed-${tenantId}`
-    : "menuz-pwa-installed-root";
+  const [mounted, setMounted] = useState(false);
+  const [envInfo, setEnvInfo] = useState({
+    isIos: false,
+    isAndroid: false,
+    isInAppBrowser: false,
+    isChromiumLike: false,
+  });
+  const tenantIdRef = useRef(tenantId);
+  tenantIdRef.current = tenantId;
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    setMounted(true);
+    setEnvInfo(detectEnvironment());
 
-    const { isStandalone, matchesCurrentTenant } =
-      isRunningStandaloneForTenant(tenantSlug);
-    setIsCurrentTenantStandalone(isStandalone && matchesCurrentTenant);
-    setIsOtherStandalone(isStandalone && !matchesCurrentTenant);
+    const currentPath = window.location.pathname;
+    if (isStandaloneMode()) {
+      setIsInstalled(true);
+      // Record standalone launch once per tenant if not already recorded via appinstalled
+      recordTenantPwaInstallOnce(tenantId, "standalone_launch");
+    }
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIos(/iphone|ipad|ipod/.test(ua));
+    // Consume pre-hydration captured prompt ONLY if captured on the exact same path
+    if (
+      window.__menuzDeferredPrompt &&
+      window.__menuzDeferredPromptPath === currentPath
+    ) {
+      setDeferredPrompt(window.__menuzDeferredPrompt);
+    } else if (
+      window.__menuzDeferredPromptPath &&
+      window.__menuzDeferredPromptPath !== currentPath
+    ) {
+      window.__menuzDeferredPrompt = null;
+      window.__menuzDeferredPromptPath = null;
+    }
 
-    const handler = (e: Event) => {
+    const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const promptEv = e as BeforeInstallPromptEvent;
+      window.__menuzDeferredPrompt = promptEv;
+      window.__menuzDeferredPromptPath = window.location.pathname;
+      setDeferredPrompt(promptEv);
     };
-    const onInstalled = () => {
-      try {
-        localStorage.setItem(installFlagKey, "1");
-      } catch {
-        // ignore
+
+    const handleCustomCaptured = () => {
+      if (
+        window.__menuzDeferredPrompt &&
+        window.__menuzDeferredPromptPath === window.location.pathname
+      ) {
+        setDeferredPrompt(window.__menuzDeferredPrompt);
       }
+    };
+
+    const handleInstalled = () => {
+      setIsInstalled(true);
       setDeferredPrompt(null);
+      window.__menuzDeferredPrompt = null;
       setModalOpen(false);
+      recordTenantPwaInstallOnce(tenantIdRef.current, "appinstalled");
     };
 
-    window.addEventListener("beforeinstallprompt", handler);
-    window.addEventListener("appinstalled", onInstalled);
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+    window.addEventListener("menuz:installprompt", handleCustomCaptured);
+    window.addEventListener("appinstalled", handleInstalled);
+
     return () => {
-      window.removeEventListener("beforeinstallprompt", handler);
-      window.removeEventListener("appinstalled", onInstalled);
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+      window.removeEventListener("menuz:installprompt", handleCustomCaptured);
+      window.removeEventListener("appinstalled", handleInstalled);
     };
-  }, [tenantSlug, installFlagKey]);
+  }, [tenantId]);
 
-  // Only hide when opened inside THIS tenant's standalone installed PWA
-  if (isCurrentTenantStandalone) return null;
+  const triggerNativeInstall = useCallback(async () => {
+    const activePrompt =
+      deferredPrompt ||
+      (typeof window !== "undefined" &&
+      window.__menuzDeferredPromptPath === window.location.pathname
+        ? window.__menuzDeferredPrompt
+        : null);
 
-  const triggerNativeInstall = async () => {
-    if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
-      if (choice.outcome === "accepted") {
-        try {
-          localStorage.setItem(installFlagKey, "1");
-        } catch {
-          // ignore
-        }
-        toast(
-          appTitle
-            ? `تم تثبيت منيو «${appTitle}» كتطبيق مستقل بنجاح!`
-            : "تم تثبيت التطبيق بنجاح على جهازك!",
-          "success"
-        );
-        setModalOpen(false);
-      }
-      setDeferredPrompt(null);
+    if (!activePrompt) {
+      setModalOpen(true);
       return;
     }
-    setModalOpen(true);
-  };
+
+    setIsInstalling(true);
+    try {
+      await activePrompt.prompt();
+      const choice = await activePrompt.userChoice;
+      window.__menuzDeferredPrompt = null;
+      setDeferredPrompt(null);
+      if (choice.outcome === "accepted") {
+        setModalOpen(false);
+      }
+    } catch {
+      setModalOpen(true);
+    } finally {
+      setIsInstalling(false);
+    }
+  }, [deferredPrompt]);
+
+  if (isInstalled) return null;
+
+  const appTitle = tenantName ? `منيو ${tenantName}` : "تطبيق مينوز";
+
+  const modalContent =
+    modalOpen && mounted ? (
+      <div
+        className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+        onClick={() => setModalOpen(false)}
+      >
+        <div
+          className="w-full max-w-md rounded-3xl p-6 bg-white dark:bg-navy-900 border border-navy-700/15 dark:border-white/10 shadow-2xl space-y-5 text-slate-900 dark:text-white"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: accentColor || "#FF7A00" }}
+              >
+                <Smartphone className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-lg">تثبيت {appTitle}</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-300">
+                  تطبيق مستقل بأيقونة وهوية {tenantName || "المنيو"} وتصفح دون اتصال
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              aria-label="إغلاق"
+              className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {deferredPrompt ? (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                اضغط الزر أدناه لتثبيت <strong>{appTitle}</strong> كتطبيق مستقل
+                مباشرة على شاشتك الرئيسية (بدون شريط المتصفح).
+              </p>
+              <button
+                type="button"
+                disabled={isInstalling}
+                onClick={triggerNativeInstall}
+                className="w-full py-3.5 rounded-xl font-bold text-white shadow-lg transition hover:opacity-95 disabled:opacity-60 flex items-center justify-center gap-2"
+                style={{ backgroundColor: accentColor || "#FF7A00" }}
+              >
+                <Download className="w-4 h-4" />
+                <span>
+                  {isInstalling ? "جارٍ فتح نافذة التثبيت..." : "تثبيت التطبيق الآن"}
+                </span>
+              </button>
+            </div>
+          ) : envInfo.isInAppBrowser ? (
+            <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-bold leading-relaxed">
+                أنت تتصفح حالياً من متصفح داخلي (مثل واتساب أو إنستغرام)، وهو لا
+                يدعم تثبيت التطبيقات المستقلة مباشرة.
+              </div>
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-100 dark:bg-white/5">
+                <ExternalLink className="w-5 h-5 text-brand-orange shrink-0" />
+                <span>
+                  اضغط قائمة الخيارات أعلى الشاشة ثم اختر{" "}
+                  <strong>«فتح في Chrome»</strong> أو{" "}
+                  <strong>«فتح في Safari»</strong> لتثبيت {appTitle} كتطبيق كامل.
+                </span>
+              </div>
+            </div>
+          ) : envInfo.isIos ? (
+            <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
+              <p className="font-semibold text-slate-800 dark:text-white">
+                لتثبيت {appTitle} كتطبيق مستقل على iPhone أو iPad عبر Safari:
+              </p>
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-100 dark:bg-white/5">
+                <Share className="w-5 h-5 text-brand-orange shrink-0" />
+                <span>
+                  1. اضغط أيقونة <strong>المشاركة (Share)</strong> في شريط
+                  المتصفح السفلي.
+                </span>
+              </div>
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-100 dark:bg-white/5">
+                <PlusSquare className="w-5 h-5 text-brand-orange shrink-0" />
+                <span>
+                  2. اختر{" "}
+                  <strong>«إضافة إلى الشاشة الرئيسية» (Add to Home Screen)</strong>.
+                </span>
+              </div>
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-100 dark:bg-white/5">
+                <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+                <span>
+                  3. اضغط <strong>إضافة (Add)</strong> ليظهر التطبيق بشعار{" "}
+                  {tenantName || "المطعم"} الكامل.
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
+              <p className="font-semibold text-slate-800 dark:text-white">
+                لتثبيت {appTitle} كتطبيق مستقل:
+              </p>
+              <div className="p-3.5 rounded-xl bg-slate-100 dark:bg-white/5 space-y-2 leading-relaxed">
+                <p>
+                  1. افتح قائمة المتصفح <strong>(⋮)</strong> في أعلى الشاشة
+                  باستخدام متصفح <strong>Google Chrome</strong> أو{" "}
+                  <strong>Edge</strong>.
+                </p>
+                <p>
+                  2. اختر <strong>«تثبيت التطبيق» (Install app)</strong> ليتم
+                  تثبيته كتطبيق مستقل خاص بـ {tenantName || "المنيو"}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="w-full py-3 rounded-xl font-bold text-white"
+                style={{ backgroundColor: accentColor || "#FF7A00" }}
+              >
+                حسناً
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    ) : null;
 
   return (
     <>
       <button
         type="button"
-        onClick={() => setModalOpen(true)}
-        className={cn(
-          "inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all duration-200 cursor-pointer min-h-[40px]",
-          variant === "solid" &&
-            "bg-orange-gradient text-white shadow-orange-glow hover:brightness-110",
-          variant === "outline" &&
-            "border border-navy-700/20 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:border-brand-orange/60 text-navy-700 dark:text-white",
-          variant === "subtle" &&
-            "text-navy-600 dark:text-slate-300 hover:text-brand-orange dark:hover:text-brand-orange bg-transparent",
-          className
-        )}
+        onClick={() => {
+          if (deferredPrompt) {
+            void triggerNativeInstall();
+          } else {
+            setModalOpen(true);
+          }
+        }}
+        disabled={isInstalling}
+        className={
+          compact
+            ? "inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold text-white border border-white/20 backdrop-blur-md transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-60"
+            : "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-lg transition hover:opacity-95 active:scale-[0.98] disabled:opacity-60"
+        }
+        style={{
+          backgroundColor: accentColor || "#FF7A00",
+        }}
+        title={`تثبيت ${appTitle}`}
       >
-        {isIos ? (
-          <Smartphone className="w-4 h-4 text-brand-orange shrink-0" />
-        ) : (
-          <Download className="w-4 h-4 text-brand-orange shrink-0" />
-        )}
-        <span>{label}</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span>{compact ? "تثبيت" : "تثبيت التطبيق"}</span>
       </button>
 
-      <AnimatePresence>
-        {modalOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setModalOpen(false)}
-            className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
-          >
-            <motion.div
-              initial={{ y: 40, opacity: 0, scale: 0.97 }}
-              animate={{ y: 0, opacity: 1, scale: 1 }}
-              exit={{ y: 40, opacity: 0, scale: 0.97 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] glass-panel bg-white dark:bg-[#071A38] text-navy-700 dark:text-white space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto"
-            >
-              <div className="flex items-center justify-between">
-                <MenuzLogo height={34} />
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10"
-                  aria-label="إغلاق"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-brand-orange/15 text-brand-orange text-xs font-bold">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>تطبيق ويب مستقل (PWA)</span>
-                </div>
-                <h3 className="font-display text-xl font-black">
-                  {appTitle
-                    ? `ثبّت منيو «${appTitle}» على شاشتك`
-                    : "ثبّت تطبيق مينوز على جهازك"}
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-300 leading-relaxed">
-                  يُثبّت هذا المنيو بمعرّف ونطاق مستقلين خاصّين به، ليُفتح مباشرة
-                  على منيو هذه الجهة بملء الشاشة ويعمل للتصفح دون اتصال.
-                </p>
-              </div>
-
-              {isOtherStandalone && (
-                <div className="rounded-2xl p-3 bg-amber-500/15 border border-amber-500/35 text-xs text-amber-300 flex items-start gap-2">
-                  <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    أنت تتصفح حالياً من داخل تطبيق آخر مثبت. لتثبيت منيو «
-                    {appTitle || "هذه الجهة"}» كتطبيق منفصل، افتح رابطه في
-                    المتصفح الرئيسي ثم اختر التثبيت.
-                  </span>
-                </div>
-              )}
-
-              <div className="rounded-2xl p-4 bg-slate-100/90 dark:bg-navy-900/75 border border-navy-700/10 dark:border-white/10 space-y-2.5 text-xs">
-                {deferredPrompt ? (
-                  <div className="flex items-center gap-2 text-emerald-500 font-bold">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>جهازك جاهز للتثبيت المباشر بنقرة واحدة!</span>
-                  </div>
-                ) : isIos ? (
-                  <>
-                    <p className="font-bold text-brand-orange flex items-center gap-1.5">
-                      <Share className="w-4 h-4" />
-                      <span>خطوات التثبيت على iPhone / Safari:</span>
-                    </p>
-                    <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300">
-                      <li>اضغط على أيقونة المشاركة (Share) أسفل المتصفح.</li>
-                      <li>مرّر واختر «إضافة إلى الشاشة الرئيسية» (Add to Home Screen).</li>
-                      <li>اضغط «إضافة» وسيُنشأ اختصار مستقل لهذا المنيو.</li>
-                    </ol>
-                  </>
-                ) : (
-                  <>
-                    <p className="font-bold text-brand-orange">
-                      خطوات التثبيت على المتصفح:
-                    </p>
-                    <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-300">
-                      <li>افتح قائمة المتصفح (⋮) في الزاوية العلوية.</li>
-                      <li>اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».</li>
-                      <li>سيحفظ النظام أيقونة واسم هذه الجهة بشكل مستقل.</li>
-                    </ol>
-                  </>
-                )}
-              </div>
-
-              <div className="flex gap-2.5">
-                {deferredPrompt ? (
-                  <button
-                    type="button"
-                    onClick={triggerNativeInstall}
-                    className="flex-1 rounded-xl py-3 text-sm font-extrabold bg-orange-gradient text-white shadow-orange-glow hover:brightness-110 transition"
-                  >
-                    تثبيت الآن
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="flex-1 rounded-xl py-3 text-sm font-extrabold bg-orange-gradient text-white shadow-orange-glow"
-                  >
-                    فهمت، شكراً
-                  </button>
-                )}
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {mounted && modalContent ? createPortal(modalContent, document.body) : null}
     </>
   );
 }
 
+/**
+ * First-visit non-intrusive install banner for tenant menus.
+ */
 export function PwaOnboardingHint({
+  tenantSlug,
+  tenantName,
   tenantId,
-  slug,
-  appTitle,
   accentColor,
-  buttonTextColor,
 }: {
-  tenantId: string;
-  slug: string;
-  appTitle: string;
+  tenantSlug: string;
+  tenantName: string;
+  tenantId?: string;
   accentColor: string;
-  buttonTextColor: string;
 }) {
   const [visible, setVisible] = useState(false);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [isIos, setIsIos] = useState(false);
-  const [showIosGuide, setShowIosGuide] = useState(false);
-  const { toast } = useApp();
+  const [iosGuideOpen, setIosGuideOpen] = useState(false);
 
-  const storageKey = `menuz-pwa-hint-dismissed-${tenantId || slug}`;
+  const storageKey = `menuz_pwa_hint_dismissed_${tenantId || tenantSlug}`;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const { isStandalone } = isRunningStandaloneForTenant(slug);
-    if (isStandalone) return;
+    if (isStandaloneMode()) return;
+    if (localStorage.getItem(storageKey) === "1") return;
 
-    try {
-      if (localStorage.getItem(storageKey)) return;
-    } catch {
-      return;
+    const env = detectEnvironment();
+    setIsIos(env.isIos && !env.isInAppBrowser);
+
+    if (
+      window.__menuzDeferredPrompt &&
+      window.__menuzDeferredPromptPath === window.location.pathname
+    ) {
+      setDeferredPrompt(window.__menuzDeferredPrompt);
     }
-
-    const ua = window.navigator.userAgent.toLowerCase();
-    const iosDevice = /iphone|ipad|ipod/.test(ua);
-    setIsIos(iosDevice);
 
     const onPrompt = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const promptEv = e as BeforeInstallPromptEvent;
+      window.__menuzDeferredPrompt = promptEv;
+      window.__menuzDeferredPromptPath = window.location.pathname;
+      setDeferredPrompt(promptEv);
       setVisible(true);
     };
 
+    const onCustomPrompt = () => {
+      if (
+        window.__menuzDeferredPrompt &&
+        window.__menuzDeferredPromptPath === window.location.pathname
+      ) {
+        setDeferredPrompt(window.__menuzDeferredPrompt);
+        setVisible(true);
+      }
+    };
+
+    const onInstalled = () => {
+      setVisible(false);
+      setIosGuideOpen(false);
+    };
+
     window.addEventListener("beforeinstallprompt", onPrompt);
-    const timer = iosDevice ? setTimeout(() => setVisible(true), 2800) : null;
+    window.addEventListener("menuz:installprompt", onCustomPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+
+    const timer = setTimeout(() => {
+      if (
+        (window.__menuzDeferredPrompt &&
+          window.__menuzDeferredPromptPath === window.location.pathname) ||
+        (env.isIos && !env.isInAppBrowser)
+      ) {
+        setVisible(true);
+      }
+    }, 3200);
 
     return () => {
+      clearTimeout(timer);
       window.removeEventListener("beforeinstallprompt", onPrompt);
-      if (timer) clearTimeout(timer);
+      window.removeEventListener("menuz:installprompt", onCustomPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
     };
-  }, [slug, storageKey]);
+  }, [storageKey]);
 
   const dismiss = () => {
-    setVisible(false);
     try {
       localStorage.setItem(storageKey, "1");
     } catch {
       // ignore
     }
+    setVisible(false);
+    setIosGuideOpen(false);
   };
 
-  const handleInstall = async () => {
-    if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
-      if (choice.outcome === "accepted") {
-        toast(`تم تثبيت منيو «${appTitle}» كتطبيق مستقل!`, "success");
+  const installNow = async () => {
+    const activePrompt =
+      deferredPrompt ||
+      (window.__menuzDeferredPromptPath === window.location.pathname
+        ? window.__menuzDeferredPrompt
+        : null);
+    if (activePrompt) {
+      try {
+        await activePrompt.prompt();
+        await activePrompt.userChoice;
+      } catch {
+        // ignore
       }
+      window.__menuzDeferredPrompt = null;
+      setDeferredPrompt(null);
       dismiss();
       return;
     }
     if (isIos) {
-      setShowIosGuide((v) => !v);
+      setIosGuideOpen(true);
     }
   };
 
   if (!visible || (!deferredPrompt && !isIos)) return null;
 
   return (
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0, y: 18 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: 18 }}
-        className="max-w-5xl mx-auto px-3 sm:px-6 pt-4"
-      >
-        <div className="rounded-2xl p-3.5 sm:p-4 glass-panel flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-              style={{ backgroundColor: accentColor, color: buttonTextColor }}
-            >
-              <Smartphone className="w-4 h-4" />
-            </div>
-            <div className="space-y-0.5 text-xs">
-              <p className="font-extrabold">
-                ثبّت منيو «{appTitle}» على شاشتك الرئيسية
-              </p>
-              <p className="text-slate-500 dark:text-slate-300">
-                تطبيق مستقل بملء الشاشة يعمل لتصفح المنيو دون اتصال.
-              </p>
-              {showIosGuide && (
-                <p className="pt-1 font-semibold" style={{ color: accentColor }}>
-                  في سفاري: اضغط أيقونة المشاركة (Share) ثم «إضافة إلى الشاشة الرئيسية».
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-            <button
-              type="button"
-              onClick={handleInstall}
-              className="px-3.5 py-2 rounded-xl text-xs font-extrabold transition hover:brightness-110"
-              style={{ backgroundColor: accentColor, color: buttonTextColor }}
-            >
-              {isIos ? "طريقة التثبيت" : "تثبيت الآن"}
-            </button>
-            <button
-              type="button"
-              onClick={dismiss}
-              className="p-2 rounded-xl hover:bg-black/10 dark:hover:bg-white/10 transition"
-              aria-label="إغلاق التلميح"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+    <div className="fixed top-3 inset-x-3 sm:inset-x-auto sm:left-5 sm:w-96 z-40 rounded-2xl p-3.5 bg-navy-950/95 text-white border border-white/15 shadow-2xl backdrop-blur-xl">
+      <div className="flex items-center gap-3">
+        <div
+          className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+          style={{ backgroundColor: accentColor }}
+        >
+          <Smartphone className="w-5 h-5 text-white" />
         </div>
-      </motion.div>
-    </AnimatePresence>
+        <div className="flex-1 min-w-0">
+          <p className="text-xs font-extrabold truncate">
+            ثبّت منيو {tenantName} على هاتفك
+          </p>
+          <p className="text-[11px] text-slate-300 truncate">
+            تطبيق مستقل بشعار المطعم ويعمل حتى بدون إنترنت
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={installNow}
+          className="px-3 py-1.5 rounded-xl text-xs font-extrabold text-white shrink-0"
+          style={{ backgroundColor: accentColor }}
+        >
+          {deferredPrompt ? "تثبيت" : "الطريقة"}
+        </button>
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label="إغلاق"
+          className="p-1 rounded-lg text-slate-400 hover:text-white"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      {iosGuideOpen && (
+        <div className="mt-3 pt-2.5 border-t border-white/10 text-[11px] text-slate-200 leading-relaxed">
+          اضغط زر <strong>المشاركة (Share)</strong> أسفل متصفح Safari ثم اختر{" "}
+          <strong>«إضافة إلى الشاشة الرئيسية»</strong> ليُحفظ كتطبيق مستقل.
+        </div>
+      )}
+    </div>
   );
 }
