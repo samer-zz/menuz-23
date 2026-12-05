@@ -133,6 +133,7 @@ test("v5.1.1 Menu Feedback API: shareChannel validation, 6-arg PGRST202 fallback
           const chain = {
             select: () => chain,
             order: () => chain,
+            range: () => chain,
             limit: () => chain,
             eq: () => chain,
             gte: () => chain,
@@ -148,6 +149,7 @@ test("v5.1.1 Menu Feedback API: shareChannel validation, 6-arg PGRST202 fallback
                     share_channel: "sms",
                   },
                 ],
+                count: 540,
                 error: null,
               }),
           };

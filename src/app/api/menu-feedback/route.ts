@@ -8,7 +8,11 @@ import {
   getRateLimitIdentifier,
   verifySameOrigin,
 } from "@/lib/security";
-import type { FeedbackSummaryStats, MenuFeedbackRow } from "@/types/database";
+import {
+  fetchFullDatasetFeedbackStats,
+  parseFeedbackQueryParams,
+  queryPaginatedFeedbackAndStats,
+} from "@/lib/menu-feedback-service";
 
 function sanitizePlainText(input: string): string {
   return input
@@ -33,48 +37,14 @@ const feedbackSubmitSchema = z
   })
   .strict();
 
-function computeSummaryFromRows(rows: MenuFeedbackRow[]): FeedbackSummaryStats {
-  const totalCount = rows.length;
-  if (totalCount === 0) {
-    return {
-      total_count: 0,
-      avg_rating: 0,
-      positive_count: 0,
-      positive_pct: 0,
-      with_notes_count: 0,
-      whatsapp_count: 0,
-      sms_count: 0,
-      stars_1: 0,
-      stars_2: 0,
-      stars_3: 0,
-      stars_4: 0,
-      stars_5: 0,
-    };
-  }
-  const sum = rows.reduce((acc, r) => acc + Number(r.rating || 0), 0);
-  const positiveCount = rows.filter((r) => Number(r.rating) >= 4).length;
-  const withNotesCount = rows.filter(
-    (r) => Boolean(r.comment && r.comment.trim().length > 0)
-  ).length;
-  const whatsappCount = rows.filter(
-    (r) => r.share_channel === "whatsapp"
-  ).length;
-  const smsCount = rows.filter((r) => r.share_channel === "sms").length;
-
-  return {
-    total_count: totalCount,
-    avg_rating: Number((sum / totalCount).toFixed(2)),
-    positive_count: positiveCount,
-    positive_pct: Math.round((positiveCount / totalCount) * 100),
-    with_notes_count: withNotesCount,
-    whatsapp_count: whatsappCount,
-    sms_count: smsCount,
-    stars_1: rows.filter((r) => Number(r.rating) === 1).length,
-    stars_2: rows.filter((r) => Number(r.rating) === 2).length,
-    stars_3: rows.filter((r) => Number(r.rating) === 3).length,
-    stars_4: rows.filter((r) => Number(r.rating) === 4).length,
-    stars_5: rows.filter((r) => Number(r.rating) === 5).length,
-  };
+function isPermanentDbValidationError(code?: string | null): boolean {
+  return (
+    code === "P0001" ||
+    code === "22P02" ||
+    code === "22023" ||
+    code === "23514" ||
+    code === "23503"
+  );
 }
 
 async function requireSuperAdminSession() {
@@ -99,7 +69,10 @@ async function requireSuperAdminSession() {
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
-    return NextResponse.json({ error: "طلب غير مصرح به" }, { status: 403 });
+    return NextResponse.json(
+      { ok: false, permanent: false, error: "طلب غير مصرح به" },
+      { status: 403 }
+    );
   }
 
   const clientId = getRateLimitIdentifier(request);
@@ -110,66 +83,111 @@ export async function POST(request: NextRequest) {
   );
   if (ipRl.status === "rate_limited") {
     return NextResponse.json(
-      { error: "تم إرسال عدة تقييمات مؤخراً، شكراً لمشاركتك" },
+      {
+        ok: false,
+        permanent: false,
+        error: "تم إرسال عدة تقييمات مؤخراً، شكراً لمشاركتك",
+      },
       { status: 429 }
     );
   }
   if (ipRl.status === "unavailable") {
     return NextResponse.json(
-      { error: "الخدمة غير متاحة مؤقتاً، سيتم المحاولة لاحقاً" },
+      {
+        ok: false,
+        permanent: false,
+        error: "الخدمة غير متاحة مؤقتاً، سيتم المحاولة لاحقاً",
+      },
       { status: 503 }
     );
   }
 
+  let rawText = "";
   try {
-    const rawText = await request.text();
-    if (rawText.length > 4096) {
-      return NextResponse.json(
-        { error: "حجم البيانات يتجاوز الحد المسموح" },
-        { status: 413 }
-      );
-    }
-
-    const body = JSON.parse(rawText);
-    const parsed = feedbackSubmitSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: "يرجى اختيار تقييم صحيح بين 1 و 5" },
-        { status: 400 }
-      );
-    }
-
-    const tenantIpRl = await enforceRateLimit(
-      buildRateLimitKey(
-        "menu-feedback-tenant",
-        `${parsed.data.tenantId}:${clientId}`
-      ),
-      4,
-      900
+    rawText = await request.text();
+  } catch {
+    return NextResponse.json(
+      { ok: false, permanent: false, error: "تعذر قراءة الطلب" },
+      { status: 503 }
     );
-    if (tenantIpRl.status === "rate_limited") {
-      return NextResponse.json(
-        { error: "تم استلام تقييمك بالفعل، شكراً لك" },
-        { status: 429 }
-      );
-    }
-    if (tenantIpRl.status === "unavailable") {
-      return NextResponse.json(
-        { error: "الخدمة غير متاحة مؤقتاً" },
-        { status: 503 }
-      );
-    }
+  }
 
-    const cleanComment = parsed.data.comment
-      ? sanitizePlainText(parsed.data.comment).slice(0, 500)
-      : null;
+  if (rawText.length > 4096) {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: true,
+        code: "PAYLOAD_TOO_LARGE",
+        error: "حجم البيانات يتجاوز الحد المسموح",
+      },
+      { status: 413 }
+    );
+  }
 
-    const cleanPhone = parsed.data.customerPhone
-      ? parsed.data.customerPhone.replace(/[^\d+\s-]/g, "").trim().slice(0, 25)
-      : null;
+  let body: unknown;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: true,
+        code: "INVALID_JSON",
+        error: "بيانات غير صالحة",
+      },
+      { status: 400 }
+    );
+  }
 
-    const cleanChannel = parsed.data.shareChannel ?? null;
+  const parsed = feedbackSubmitSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: true,
+        code: "VALIDATION_ERROR",
+        error: "يرجى اختيار تقييم صحيح بين 1 و 5",
+      },
+      { status: 400 }
+    );
+  }
 
+  const tenantIpRl = await enforceRateLimit(
+    buildRateLimitKey(
+      "menu-feedback-tenant",
+      `${parsed.data.tenantId}:${clientId}`
+    ),
+    4,
+    900
+  );
+  if (tenantIpRl.status === "rate_limited") {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: false,
+        error: "تم استلام تقييمك بالفعل، شكراً لك",
+      },
+      { status: 429 }
+    );
+  }
+  if (tenantIpRl.status === "unavailable") {
+    return NextResponse.json(
+      { ok: false, permanent: false, error: "الخدمة غير متاحة مؤقتاً" },
+      { status: 503 }
+    );
+  }
+
+  const cleanComment = parsed.data.comment
+    ? sanitizePlainText(parsed.data.comment).slice(0, 500)
+    : null;
+
+  const cleanPhone = parsed.data.customerPhone
+    ? parsed.data.customerPhone.replace(/[^\d+\s-]/g, "").trim().slice(0, 25)
+    : null;
+
+  const cleanChannel = parsed.data.shareChannel ?? null;
+
+  try {
     const admin = createAdminSupabase();
     let { data, error } = await admin.rpc("submit_menu_feedback", {
       p_tenant_id: parsed.data.tenantId,
@@ -196,21 +214,47 @@ export async function POST(request: NextRequest) {
     }
 
     if (error) {
+      if (isPermanentDbValidationError(error.code)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            permanent: true,
+            code: "VALIDATION_ERROR",
+            error: "تعذر حفظ التقييم: بيانات غير صالحة",
+          },
+          { status: 400 }
+        );
+      }
       return NextResponse.json(
-        { error: "تعذر حفظ التقييم حالياً" },
-        { status: 400 }
+        {
+          ok: false,
+          permanent: false,
+          code: "UPSTREAM_UNAVAILABLE",
+          error: "تعذر حفظ التقييم مؤقتاً، ستتم إعادة المحاولة",
+        },
+        { status: 503 }
       );
     }
 
     return NextResponse.json({ ok: true, result: data });
   } catch {
-    return NextResponse.json({ error: "بيانات غير صالحة" }, { status: 400 });
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: false,
+        code: "UPSTREAM_UNAVAILABLE",
+        error: "تعذر الاتصال بقاعدة البيانات مؤقتاً",
+      },
+      { status: 503 }
+    );
   }
 }
 
 /**
  * Strictly Super Admin ONLY. Tenant Admins receive 403 Forbidden.
- * Returns recent paginated rows plus full-dataset `summary` (never capped at 200 rows).
+ * Supports true server-side pagination (`page`, `pageSize`) across arbitrary dataset sizes
+ * (>250, >500, >1000 rows) + exact server-filtered aggregation via `get_menu_feedback_stats`.
+ * Never substitutes partial first-page / 250-row numbers when the stats RPC is unavailable.
  */
 export async function GET(request: NextRequest) {
   const auth = await requireSuperAdminSession();
@@ -218,99 +262,27 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "غير مصرح" }, { status: auth.status });
   }
 
-  const sp = request.nextUrl.searchParams;
-  const tenantId = sp.get("tenantId");
-  const validTenantId =
-    tenantId && z.string().uuid().safeParse(tenantId).success ? tenantId : null;
-  const ratingParam = sp.get("rating");
-  const channelParam = sp.get("channel");
-  const period = sp.get("period") ?? "all";
-  const search = sp.get("q")?.trim() ?? "";
-
-  let query = auth.ctx.supabase
-    .from("menu_feedback")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(250);
-
-  if (validTenantId) {
-    query = query.eq("tenant_id", validTenantId);
+  const parsedFilters = parseFeedbackQueryParams(request.nextUrl.searchParams);
+  if (!parsedFilters.ok) {
+    return NextResponse.json({ error: parsedFilters.error }, { status: 400 });
   }
 
-  if (ratingParam && /^[1-5]$/.test(ratingParam)) {
-    query = query.eq("rating", Number(ratingParam));
-  }
+  const result = await queryPaginatedFeedbackAndStats(
+    auth.ctx.supabase,
+    parsedFilters.value
+  );
 
-  if (
-    channelParam === "whatsapp" ||
-    channelParam === "sms" ||
-    channelParam === "general"
-  ) {
-    query = query.eq("share_channel", channelParam);
-  }
-
-  if (period === "24h" || period === "7d" || period === "30d") {
-    const ms =
-      period === "24h"
-        ? 24 * 3600_000
-        : period === "7d"
-          ? 7 * 24 * 3600_000
-          : 30 * 24 * 3600_000;
-    query = query.gte("created_at", new Date(Date.now() - ms).toISOString());
-  }
-
-  if (search) {
-    const safeLike = search.replace(/[%_]/g, "").slice(0, 80);
-    if (safeLike) {
-      query = query.ilike("comment", `%${safeLike}%`);
-    }
-  }
-
-  const { data, error } = await query;
-  if (error) {
-    return NextResponse.json(
-      { error: "تعذر جلب التقييمات" },
-      { status: 500 }
-    );
-  }
-
-  const rows = (data ?? []) as MenuFeedbackRow[];
-
-  // Compute full-table summary via RPC (never capped at 200/250 rows) when available
-  let summary: FeedbackSummaryStats | null = null;
-  if (typeof auth.ctx.supabase.rpc === "function") {
-    try {
-      const rpcRes = await auth.ctx.supabase.rpc("get_menu_feedback_stats", {
-        p_tenant_id: validTenantId,
-        p_rating:
-          ratingParam && /^[1-5]$/.test(ratingParam)
-            ? Number(ratingParam)
-            : null,
-        p_period: period,
-        p_search: search || null,
-        p_share_channel:
-          channelParam === "whatsapp" ||
-          channelParam === "sms" ||
-          channelParam === "general"
-            ? channelParam
-            : null,
-      });
-      if (!rpcRes.error && rpcRes.data) {
-        summary = rpcRes.data as FeedbackSummaryStats;
-      }
-    } catch {
-      summary = null;
-    }
-  }
-
-  if (!summary) {
-    summary = computeSummaryFromRows(rows);
+  if (!result.ok) {
+    return NextResponse.json({ error: result.error }, { status: 500 });
   }
 
   return NextResponse.json({
     ok: true,
-    feedback: rows,
-    summary,
+    feedback: result.feedback,
+    summary: result.summary,
+    statsAvailable: result.statsAvailable,
+    statsUnavailableReason: result.statsUnavailableReason,
+    pagination: result.pagination,
   });
 }
 
@@ -336,10 +308,14 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  const rawId = request.nextUrl.searchParams.get("id");
+  const sp = request.nextUrl.searchParams;
+  const rawId = sp.get("id");
   const parsedId = z.string().uuid().safeParse(rawId);
   if (!parsedId.success) {
-    return NextResponse.json({ error: "معرف التقييم غير صالح" }, { status: 400 });
+    return NextResponse.json(
+      { error: "معرف التقييم غير صالح" },
+      { status: 400 }
+    );
   }
 
   const { error } = await auth.ctx.supabase
@@ -351,5 +327,21 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
-  return NextResponse.json({ ok: true });
+  const parsedFilters = parseFeedbackQueryParams(sp);
+  const statsOutcome = parsedFilters.ok
+    ? await fetchFullDatasetFeedbackStats(auth.ctx.supabase, parsedFilters.value)
+    : await fetchFullDatasetFeedbackStats(auth.ctx.supabase, {
+        tenantId: null,
+        rating: null,
+        channel: null,
+        period: "all",
+        search: null,
+      });
+
+  return NextResponse.json({
+    ok: true,
+    summary: statsOutcome.summary,
+    statsAvailable: statsOutcome.statsAvailable,
+    statsUnavailableReason: statsOutcome.statsUnavailableReason,
+  });
 }

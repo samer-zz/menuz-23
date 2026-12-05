@@ -77,17 +77,40 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (existing) {
-      await admin
+      const { error: updateErr } = await admin
         .from("tenants")
         .update({ is_active: true, is_demo: true })
         .eq("id", existing.id);
 
-      // Non-destructive: only seeds if the demo tenant currently has 0 categories & 0 items
-      await seedRichShowcaseMenuIfEmpty(admin, existing.id, {
+      if (updateErr) {
+        return NextResponse.json(
+          { error: "تعذر تفعيل المنيو التجريبي" },
+          { status: 500 }
+        );
+      }
+
+      // Non-destructive: only seeds if the demo tenant is completely empty; rolls back partial creations on error
+      const seedRes = await seedRichShowcaseMenuIfEmpty(admin, existing.id, {
         isPlatformDemo: true,
       });
 
-      return NextResponse.json({ ok: true, slug: "demo", url: "/m/demo" });
+      if (!seedRes.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: seedRes.error || "تعذر تهيئة بيانات المنيو التجريبي",
+          },
+          { status: 500 }
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        slug: "demo",
+        url: "/m/demo",
+        seeded: seedRes.seeded,
+        skippedExisting: seedRes.skippedExisting,
+      });
     }
 
     const { data: created, error: createErr } = await admin
@@ -125,11 +148,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await seedRichShowcaseMenuIfEmpty(admin, created.id, {
+    const seedRes = await seedRichShowcaseMenuIfEmpty(admin, created.id, {
       isPlatformDemo: true,
     });
 
-    return NextResponse.json({ ok: true, slug: "demo", url: "/m/demo" });
+    if (!seedRes.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: seedRes.error || "تعذر تهيئة أصناف المنيو التجريبي",
+        },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      slug: "demo",
+      url: "/m/demo",
+      seeded: seedRes.seeded,
+      skippedExisting: seedRes.skippedExisting,
+    });
   } catch {
     return NextResponse.json(
       { error: "تعذر الوصول إلى المنيو التجريبي" },

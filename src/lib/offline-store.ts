@@ -23,7 +23,27 @@ const STORE_PENDING_FEEDBACK = "pending_feedback";
 
 const MAX_CACHED_MENUS = 10;
 const MAX_PENDING_QUEUE_ITEMS = 120;
+const MAX_TENANT_IMAGE_ENTRIES = 60;
 const RESTORABLE_ORDER_TTL_MS = 30 * 60 * 1000;
+export const SYNC_REQUEST_TIMEOUT_MS = 10_000;
+
+const SENSITIVE_IMAGE_QUERY_KEYS = new Set([
+  "token",
+  "access_token",
+  "id_token",
+  "refresh_token",
+  "signature",
+  "sig",
+  "x-amz-signature",
+  "x-amz-credential",
+  "x-amz-security-token",
+  "goog-signature",
+  "x-goog-signature",
+  "authorization",
+  "apikey",
+  "secret",
+  "password",
+]);
 
 export interface OfflineMenuSnapshot {
   tenantId: string;
@@ -79,6 +99,8 @@ export interface PendingMenuFeedbackRecord {
   createdAt: number;
 }
 
+export type QueueSyncOutcome = "confirmed" | "permanent_invalid" | "transient";
+
 function isBrowser(): boolean {
   return typeof window !== "undefined";
 }
@@ -118,11 +140,10 @@ function lsRemove(key: string): void {
 
 /**
  * Best-effort Service Worker Background Sync registration (Chromium/Android PWAs).
- * Note: Safari/iOS and Firefox do not implement the Web Background Sync API; on those
- * browsers, queued analytics & feedback flush automatically on `online`, `visibilitychange`,
+ * Safari/iOS and Firefox flush automatically via `online`, `visibilitychange`, `pageshow`,
  * or next menu page visit.
  */
-function requestBackgroundQueueSync(): void {
+export function requestBackgroundQueueSync(): void {
   if (!isBrowser() || !("serviceWorker" in navigator)) return;
   navigator.serviceWorker.ready
     .then((reg) => {
@@ -134,6 +155,99 @@ function requestBackgroundQueueSync(): void {
     .catch(() => {
       // Browser does not support Background Sync or permission denied — page online/focus listeners handle flush
     });
+}
+
+async function fetchWithSyncTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = SYNC_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => {
+        controller.abort(new Error("SYNC_REQUEST_TIMEOUT"));
+      }, timeoutMs)
+    : null;
+
+  try {
+    return await fetch(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Distinguishes confirmed server receipt vs permanent payload validation errors
+ * vs transient network/rate-limit/server/captive-portal errors.
+ */
+export async function classifySyncHttpResponse(
+  res: Response | null | undefined
+): Promise<{ outcome: QueueSyncOutcome; errorMessage?: string }> {
+  if (
+    !res ||
+    res.type === "error" ||
+    res.type === "opaque" ||
+    res.status === 0
+  ) {
+    return { outcome: "transient" };
+  }
+
+  const contentType = res.headers?.get?.("Content-Type") || "";
+
+  if (res.status >= 200 && res.status < 300) {
+    // Guard against Wi-Fi captive portals returning 200 text/html login pages
+    if (contentType.toLowerCase().includes("text/html")) {
+      return { outcome: "transient" };
+    }
+    try {
+      const reader = typeof res.clone === "function" ? res.clone() : res;
+      if (typeof reader.json === "function") {
+        const body = (await reader.json().catch(() => null)) as {
+          ok?: boolean;
+          permanent?: boolean;
+          error?: string;
+        } | null;
+        if (body && body.ok === false) {
+          return {
+            outcome:
+              body.permanent === true ? "permanent_invalid" : "transient",
+            errorMessage: body.error,
+          };
+        }
+      }
+    } catch {
+      // Non-JSON 2xx confirmation
+    }
+    return { outcome: "confirmed" };
+  }
+
+  // Only explicit payload validation errors (400 / 413 / 422) are permanent rejections
+  if (res.status === 400 || res.status === 413 || res.status === 422) {
+    let errorMessage: string | undefined;
+    try {
+      const reader = typeof res.clone === "function" ? res.clone() : res;
+      if (typeof reader.json === "function") {
+        const body = (await reader.json().catch(() => null)) as {
+          permanent?: boolean;
+          error?: string;
+        } | null;
+        errorMessage = body?.error;
+        if (body && body.permanent === false) {
+          return { outcome: "transient", errorMessage };
+        }
+      }
+    } catch {
+      // Ignore JSON parse failure
+    }
+    return { outcome: "permanent_invalid", errorMessage };
+  }
+
+  // 408 timeout, 425, 429 rate-limit, 500..599 server errors, 403 proxy/captive-portal -> transient
+  return { outcome: "transient" };
 }
 
 function openOfflineDb(): Promise<IDBDatabase> {
@@ -415,7 +529,10 @@ export async function saveRestorableOrderSnapshot(
       getReq.onsuccess = () => {
         const existing = getReq.result as OfflineCartSnapshot | undefined;
         const currentCart = existing?.cart ?? [];
-        if (currentCart.length === 0 && (!snapshot || snapshot.cart.length === 0)) {
+        if (
+          currentCart.length === 0 &&
+          (!snapshot || snapshot.cart.length === 0)
+        ) {
           store.delete(tenantId);
         } else {
           store.put({
@@ -464,7 +581,11 @@ export async function loadRestorableOrderSnapshot(
       `menuz_restorable_order_${tenantId}`
     );
   }
-  if (!candidate || !Array.isArray(candidate.cart) || candidate.cart.length === 0) {
+  if (
+    !candidate ||
+    !Array.isArray(candidate.cart) ||
+    candidate.cart.length === 0
+  ) {
     return null;
   }
   if (Date.now() - Number(candidate.savedAt || 0) > RESTORABLE_ORDER_TTL_MS) {
@@ -516,7 +637,6 @@ export async function saveTenantViewMode(
 export async function enqueuePendingAnalyticsEvent(
   record: PendingAnalyticsEventRecord
 ): Promise<void> {
-  // Mirror pending queue in LocalStorage as fallback when IDB is unavailable
   const lsQueue =
     lsGet<PendingAnalyticsEventRecord[]>("menuz_pending_events_ls") ?? [];
   const nextLs = [
@@ -554,97 +674,127 @@ export async function enqueuePendingAnalyticsEvent(
   requestBackgroundQueueSync();
 }
 
-export async function flushPendingAnalyticsEvents(): Promise<number> {
+let activeEventsFlush: Promise<number> | null = null;
+
+export async function flushPendingAnalyticsEvents(options?: {
+  timeoutMs?: number;
+}): Promise<number> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return 0;
+  if (activeEventsFlush) return activeEventsFlush;
 
-  let pending: PendingAnalyticsEventRecord[] = [];
-  if (isIndexedDbSupported()) {
-    try {
-      const db = await openOfflineDb();
-      pending = await new Promise<PendingAnalyticsEventRecord[]>(
-        (resolve, reject) => {
-          const tx = db.transaction(STORE_PENDING_EVENTS, "readonly");
-          const req = tx.objectStore(STORE_PENDING_EVENTS).getAll();
-          req.onsuccess = () =>
-            resolve((req.result as PendingAnalyticsEventRecord[]) ?? []);
-          req.onerror = () => reject(req.error);
-        }
-      );
-      db.close();
-    } catch {
-      pending = [];
-    }
-  }
-
-  const lsPending =
-    lsGet<PendingAnalyticsEventRecord[]>("menuz_pending_events_ls") ?? [];
-  const mergedMap = new Map<string, PendingAnalyticsEventRecord>();
-  for (const item of [...pending, ...lsPending]) {
-    if (item?.eventId) mergedMap.set(item.eventId, item);
-  }
-  const allPending = Array.from(mergedMap.values());
-  if (allPending.length === 0) return 0;
-
-  let flushed = 0;
-  const remainingLs = [...lsPending];
-
-  for (const ev of allPending) {
-    try {
-      const res = await fetch("/api/analytics/event", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: ev.tenantId,
-          eventType: ev.eventType,
-          eventId: ev.eventId,
-          occurredAt: ev.occurredAt,
-          metadata: ev.metadata,
-        }),
-        keepalive: true,
-      });
-      if (
-        res.ok ||
-        (res.status >= 400 && res.status < 500 && res.status !== 429)
-      ) {
-        if (isIndexedDbSupported()) {
-          try {
-            const dbDel = await openOfflineDb();
-            await new Promise<void>((resolve) => {
-              const tx = dbDel.transaction(STORE_PENDING_EVENTS, "readwrite");
-              tx.objectStore(STORE_PENDING_EVENTS).delete(ev.eventId);
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
-            });
-            dbDel.close();
-          } catch {
-            // Ignore
+  activeEventsFlush = (async () => {
+    let pending: PendingAnalyticsEventRecord[] = [];
+    if (isIndexedDbSupported()) {
+      try {
+        const db = await openOfflineDb();
+        pending = await new Promise<PendingAnalyticsEventRecord[]>(
+          (resolve, reject) => {
+            const tx = db.transaction(STORE_PENDING_EVENTS, "readonly");
+            const req = tx.objectStore(STORE_PENDING_EVENTS).getAll();
+            req.onsuccess = () =>
+              resolve((req.result as PendingAnalyticsEventRecord[]) ?? []);
+            req.onerror = () => reject(req.error);
           }
-        }
-        const idx = remainingLs.findIndex((x) => x.eventId === ev.eventId);
-        if (idx >= 0) remainingLs.splice(idx, 1);
-        if (res.ok) flushed++;
+        );
+        db.close();
+      } catch {
+        pending = [];
       }
-    } catch {
-      break;
     }
-  }
 
-  if (remainingLs.length === 0) {
-    lsRemove("menuz_pending_events_ls");
-  } else {
-    lsSet("menuz_pending_events_ls", remainingLs);
-  }
+    const lsPending =
+      lsGet<PendingAnalyticsEventRecord[]>("menuz_pending_events_ls") ?? [];
+    const mergedMap = new Map<string, PendingAnalyticsEventRecord>();
+    for (const item of [...pending, ...lsPending]) {
+      if (item?.eventId) mergedMap.set(item.eventId, item);
+    }
+    const allPending = Array.from(mergedMap.values()).sort(
+      (a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0)
+    );
+    if (allPending.length === 0) return 0;
 
-  return flushed;
+    let flushed = 0;
+    let hadTransientFailure = false;
+    const remainingMap = new Map(mergedMap);
+    const timeoutMs = options?.timeoutMs ?? SYNC_REQUEST_TIMEOUT_MS;
+
+    for (const ev of allPending) {
+      try {
+        const res = await fetchWithSyncTimeout(
+          "/api/analytics/event",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: ev.tenantId,
+              eventType: ev.eventType,
+              eventId: ev.eventId,
+              occurredAt: ev.occurredAt,
+              metadata: ev.metadata,
+            }),
+            keepalive: true,
+          },
+          timeoutMs
+        );
+        const { outcome } = await classifySyncHttpResponse(res);
+
+        if (outcome === "confirmed" || outcome === "permanent_invalid") {
+          if (isIndexedDbSupported()) {
+            try {
+              const dbDel = await openOfflineDb();
+              await new Promise<void>((resolve) => {
+                const tx = dbDel.transaction(STORE_PENDING_EVENTS, "readwrite");
+                tx.objectStore(STORE_PENDING_EVENTS).delete(ev.eventId);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+              });
+              dbDel.close();
+            } catch {
+              // Ignore
+            }
+          }
+          remainingMap.delete(ev.eventId);
+          if (outcome === "confirmed") flushed++;
+        } else {
+          hadTransientFailure = true;
+          break;
+        }
+      } catch {
+        hadTransientFailure = true;
+        break;
+      }
+    }
+
+    const remainingList = Array.from(remainingMap.values());
+    if (remainingList.length === 0) {
+      lsRemove("menuz_pending_events_ls");
+    } else {
+      lsSet("menuz_pending_events_ls", remainingList);
+      if (hadTransientFailure) {
+        requestBackgroundQueueSync();
+      }
+    }
+
+    return flushed;
+  })();
+
+  try {
+    return await activeEventsFlush;
+  } finally {
+    activeEventsFlush = null;
+  }
 }
 
-export async function sendOrQueueAnalyticsEvent(payload: {
-  eventId: string;
-  tenantId: string;
-  eventType: "menu_scan" | "order_submit" | "pwa_install";
-  metadata?: Record<string, string>;
-  occurredAt?: string;
-}): Promise<boolean> {
+export async function sendOrQueueAnalyticsEvent(
+  payload: {
+    eventId: string;
+    tenantId: string;
+    eventType: "menu_scan" | "order_submit" | "pwa_install";
+    metadata?: Record<string, string>;
+    occurredAt?: string;
+  },
+  options?: { timeoutMs?: number }
+): Promise<boolean> {
   const occurredAt = payload.occurredAt ?? new Date().toISOString();
   const metadata = payload.metadata ?? {};
 
@@ -661,20 +811,25 @@ export async function sendOrQueueAnalyticsEvent(payload: {
   }
 
   try {
-    const res = await fetch("/api/analytics/event", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tenantId: payload.tenantId,
-        eventType: payload.eventType,
-        eventId: payload.eventId,
-        occurredAt,
-        metadata,
-      }),
-      keepalive: true,
-    });
-    if (res.ok) return true;
-    if (res.status >= 500 || res.status === 429) {
+    const res = await fetchWithSyncTimeout(
+      "/api/analytics/event",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: payload.tenantId,
+          eventType: payload.eventType,
+          eventId: payload.eventId,
+          occurredAt,
+          metadata,
+        }),
+        keepalive: true,
+      },
+      options?.timeoutMs ?? SYNC_REQUEST_TIMEOUT_MS
+    );
+    const { outcome } = await classifySyncHttpResponse(res);
+    if (outcome === "confirmed") return true;
+    if (outcome === "transient") {
       await enqueuePendingAnalyticsEvent({
         eventId: payload.eventId,
         tenantId: payload.tenantId,
@@ -741,105 +896,177 @@ export async function enqueuePendingMenuFeedback(
   requestBackgroundQueueSync();
 }
 
-export async function flushPendingMenuFeedback(): Promise<number> {
+let activeFeedbackFlush: Promise<number> | null = null;
+
+export async function flushPendingMenuFeedback(options?: {
+  timeoutMs?: number;
+}): Promise<number> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return 0;
+  if (activeFeedbackFlush) return activeFeedbackFlush;
 
-  let pending: PendingMenuFeedbackRecord[] = [];
-  if (isIndexedDbSupported()) {
-    try {
-      const db = await openOfflineDb();
-      pending = await new Promise<PendingMenuFeedbackRecord[]>(
-        (resolve, reject) => {
-          const tx = db.transaction(STORE_PENDING_FEEDBACK, "readonly");
-          const req = tx.objectStore(STORE_PENDING_FEEDBACK).getAll();
-          req.onsuccess = () =>
-            resolve((req.result as PendingMenuFeedbackRecord[]) ?? []);
-          req.onerror = () => reject(req.error);
-        }
-      );
-      db.close();
-    } catch {
-      pending = [];
-    }
-  }
-
-  const lsPending =
-    lsGet<PendingMenuFeedbackRecord[]>("menuz_pending_feedback_ls") ?? [];
-  const mergedMap = new Map<string, PendingMenuFeedbackRecord>();
-  for (const item of [...pending, ...lsPending]) {
-    if (item?.clientSubmissionId) {
-      mergedMap.set(item.clientSubmissionId, item);
-    }
-  }
-  const allPending = Array.from(mergedMap.values());
-  if (allPending.length === 0) return 0;
-
-  let flushed = 0;
-  const remainingLs = [...lsPending];
-
-  for (const fb of allPending) {
-    try {
-      const res = await fetch("/api/menu-feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tenantId: fb.tenantId,
-          clientSubmissionId: fb.clientSubmissionId,
-          rating: fb.rating,
-          comment: fb.comment,
-          customerPhone: fb.customerPhone,
-          shareChannel: fb.shareChannel ?? null,
-          occurredAt: fb.occurredAt,
-        }),
-      });
-      if (
-        res.ok ||
-        (res.status >= 400 && res.status < 500 && res.status !== 429)
-      ) {
-        if (isIndexedDbSupported()) {
-          try {
-            const dbDel = await openOfflineDb();
-            await new Promise<void>((resolve) => {
-              const tx = dbDel.transaction(STORE_PENDING_FEEDBACK, "readwrite");
-              tx.objectStore(STORE_PENDING_FEEDBACK).delete(
-                fb.clientSubmissionId
-              );
-              tx.oncomplete = () => resolve();
-              tx.onerror = () => resolve();
-            });
-            dbDel.close();
-          } catch {
-            // Ignore
+  activeFeedbackFlush = (async () => {
+    let pending: PendingMenuFeedbackRecord[] = [];
+    if (isIndexedDbSupported()) {
+      try {
+        const db = await openOfflineDb();
+        pending = await new Promise<PendingMenuFeedbackRecord[]>(
+          (resolve, reject) => {
+            const tx = db.transaction(STORE_PENDING_FEEDBACK, "readonly");
+            const req = tx.objectStore(STORE_PENDING_FEEDBACK).getAll();
+            req.onsuccess = () =>
+              resolve((req.result as PendingMenuFeedbackRecord[]) ?? []);
+            req.onerror = () => reject(req.error);
           }
-        }
-        const idx = remainingLs.findIndex(
-          (x) => x.clientSubmissionId === fb.clientSubmissionId
         );
-        if (idx >= 0) remainingLs.splice(idx, 1);
-        if (res.ok) flushed++;
+        db.close();
+      } catch {
+        pending = [];
       }
-    } catch {
-      break;
     }
-  }
 
-  if (remainingLs.length === 0) {
-    lsRemove("menuz_pending_feedback_ls");
-  } else {
-    lsSet("menuz_pending_feedback_ls", remainingLs);
-  }
+    const lsPending =
+      lsGet<PendingMenuFeedbackRecord[]>("menuz_pending_feedback_ls") ?? [];
+    const mergedMap = new Map<string, PendingMenuFeedbackRecord>();
+    for (const item of [...pending, ...lsPending]) {
+      if (item?.clientSubmissionId) {
+        mergedMap.set(item.clientSubmissionId, item);
+      }
+    }
+    const allPending = Array.from(mergedMap.values()).sort(
+      (a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0)
+    );
+    if (allPending.length === 0) return 0;
 
-  return flushed;
+    let flushed = 0;
+    let hadTransientFailure = false;
+    const remainingMap = new Map(mergedMap);
+    const timeoutMs = options?.timeoutMs ?? SYNC_REQUEST_TIMEOUT_MS;
+
+    for (const fb of allPending) {
+      try {
+        const res = await fetchWithSyncTimeout(
+          "/api/menu-feedback",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: fb.tenantId,
+              clientSubmissionId: fb.clientSubmissionId,
+              rating: fb.rating,
+              comment: fb.comment,
+              customerPhone: fb.customerPhone,
+              shareChannel: fb.shareChannel ?? null,
+              occurredAt: fb.occurredAt,
+            }),
+          },
+          timeoutMs
+        );
+        const { outcome } = await classifySyncHttpResponse(res);
+
+        if (outcome === "confirmed" || outcome === "permanent_invalid") {
+          if (isIndexedDbSupported()) {
+            try {
+              const dbDel = await openOfflineDb();
+              await new Promise<void>((resolve) => {
+                const tx = dbDel.transaction(
+                  STORE_PENDING_FEEDBACK,
+                  "readwrite"
+                );
+                tx.objectStore(STORE_PENDING_FEEDBACK).delete(
+                  fb.clientSubmissionId
+                );
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+              });
+              dbDel.close();
+            } catch {
+              // Ignore
+            }
+          }
+          remainingMap.delete(fb.clientSubmissionId);
+          if (outcome === "confirmed") flushed++;
+        } else {
+          hadTransientFailure = true;
+          break;
+        }
+      } catch {
+        hadTransientFailure = true;
+        break;
+      }
+    }
+
+    const remainingList = Array.from(remainingMap.values());
+    if (remainingList.length === 0) {
+      lsRemove("menuz_pending_feedback_ls");
+    } else {
+      lsSet("menuz_pending_feedback_ls", remainingList);
+      if (hadTransientFailure) {
+        requestBackgroundQueueSync();
+      }
+    }
+
+    return flushed;
+  })();
+
+  try {
+    return await activeFeedbackFlush;
+  } finally {
+    activeFeedbackFlush = null;
+  }
 }
 
-export async function submitOrQueueMenuFeedback(payload: {
-  clientSubmissionId: string;
-  tenantId: string;
-  rating: number;
-  comment?: string | null;
-  customerPhone?: string | null;
-  shareChannel?: "whatsapp" | "sms" | null;
-}): Promise<{ status: "sent" | "queued" | "error"; error?: string }> {
+/**
+ * Reconciles LocalStorage mirrors after Service Worker Background Sync flushes IndexedDB.
+ */
+export async function reconcileOfflineMirrorsAfterSwSync(): Promise<void> {
+  if (!isIndexedDbSupported()) return;
+  try {
+    const db = await openOfflineDb();
+    const [idbEvents, idbFeedback] = await Promise.all([
+      new Promise<PendingAnalyticsEventRecord[]>((resolve) => {
+        const tx = db.transaction(STORE_PENDING_EVENTS, "readonly");
+        const req = tx.objectStore(STORE_PENDING_EVENTS).getAll();
+        req.onsuccess = () =>
+          resolve((req.result as PendingAnalyticsEventRecord[]) ?? []);
+        req.onerror = () => resolve([]);
+      }),
+      new Promise<PendingMenuFeedbackRecord[]>((resolve) => {
+        const tx = db.transaction(STORE_PENDING_FEEDBACK, "readonly");
+        const req = tx.objectStore(STORE_PENDING_FEEDBACK).getAll();
+        req.onsuccess = () =>
+          resolve((req.result as PendingMenuFeedbackRecord[]) ?? []);
+        req.onerror = () => resolve([]);
+      }),
+    ]);
+    db.close();
+
+    if (idbEvents.length === 0) {
+      lsRemove("menuz_pending_events_ls");
+    } else {
+      lsSet("menuz_pending_events_ls", idbEvents);
+    }
+
+    if (idbFeedback.length === 0) {
+      lsRemove("menuz_pending_feedback_ls");
+    } else {
+      lsSet("menuz_pending_feedback_ls", idbFeedback);
+    }
+  } catch {
+    // Preserve existing LocalStorage backup on IDB read error
+  }
+}
+
+export async function submitOrQueueMenuFeedback(
+  payload: {
+    clientSubmissionId: string;
+    tenantId: string;
+    rating: number;
+    comment?: string | null;
+    customerPhone?: string | null;
+    shareChannel?: "whatsapp" | "sms" | null;
+  },
+  options?: { timeoutMs?: number }
+): Promise<{ status: "sent" | "queued" | "error"; error?: string }> {
   const occurredAt = new Date().toISOString();
   const comment = payload.comment?.trim() ? payload.comment.trim() : null;
   const customerPhone = payload.customerPhone?.trim()
@@ -865,23 +1092,29 @@ export async function submitOrQueueMenuFeedback(payload: {
   }
 
   try {
-    const res = await fetch("/api/menu-feedback", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tenantId: payload.tenantId,
-        clientSubmissionId: payload.clientSubmissionId,
-        rating: payload.rating,
-        comment,
-        customerPhone,
-        shareChannel,
-        occurredAt,
-      }),
-    });
-    if (res.ok) {
+    const res = await fetchWithSyncTimeout(
+      "/api/menu-feedback",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: payload.tenantId,
+          clientSubmissionId: payload.clientSubmissionId,
+          rating: payload.rating,
+          comment,
+          customerPhone,
+          shareChannel,
+          occurredAt,
+        }),
+      },
+      options?.timeoutMs ?? SYNC_REQUEST_TIMEOUT_MS
+    );
+
+    const { outcome, errorMessage } = await classifySyncHttpResponse(res);
+    if (outcome === "confirmed") {
       return { status: "sent" };
     }
-    if (res.status >= 500 || res.status === 429) {
+    if (outcome === "transient") {
       await enqueuePendingMenuFeedback({
         clientSubmissionId: payload.clientSubmissionId,
         tenantId: payload.tenantId,
@@ -894,10 +1127,10 @@ export async function submitOrQueueMenuFeedback(payload: {
       });
       return { status: "queued" };
     }
-    const data = await res.json().catch(() => null);
+
     return {
       status: "error",
-      error: data?.error || "تعذر إرسال التقييم حالياً",
+      error: errorMessage || "تعذر إرسال التقييم حالياً",
     };
   } catch {
     await enqueuePendingMenuFeedback({
@@ -914,8 +1147,72 @@ export async function submitOrQueueMenuFeedback(payload: {
   }
 }
 
+function isSafePrewarmImageUrl(rawUrl: string): {
+  safe: boolean;
+  isExternalHttps: boolean;
+} {
+  try {
+    const base =
+      typeof window !== "undefined" && window.location?.origin
+        ? window.location.origin
+        : "https://menuz.local";
+    const parsed = new URL(rawUrl, base);
+    if (parsed.username || parsed.password) {
+      return { safe: false, isExternalHttps: false };
+    }
+    for (const [k] of parsed.searchParams.entries()) {
+      if (SENSITIVE_IMAGE_QUERY_KEYS.has(k.toLowerCase())) {
+        return { safe: false, isExternalHttps: false };
+      }
+    }
+
+    const isSameOrigin = parsed.origin === base;
+    if (isSameOrigin) {
+      if (
+        parsed.pathname.startsWith("/api/") ||
+        parsed.pathname.startsWith("/admin") ||
+        parsed.pathname.startsWith("/dashboard") ||
+        parsed.pathname.startsWith("/login")
+      ) {
+        return { safe: false, isExternalHttps: false };
+      }
+      return { safe: true, isExternalHttps: false };
+    }
+
+    if (parsed.protocol !== "https:") {
+      return { safe: false, isExternalHttps: false };
+    }
+    const h = parsed.hostname.toLowerCase();
+    if (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "0.0.0.0" ||
+      h.endsWith(".local") ||
+      h.endsWith(".internal")
+    ) {
+      return { safe: false, isExternalHttps: false };
+    }
+    if (h.endsWith(".supabase.co")) {
+      return {
+        safe: parsed.pathname.includes("/storage/v1/object/public/menus-media/"),
+        isExternalHttps: true,
+      };
+    }
+    if (
+      parsed.pathname.toLowerCase().startsWith("/api/") ||
+      parsed.pathname.toLowerCase().includes("/private/")
+    ) {
+      return { safe: false, isExternalHttps: false };
+    }
+    return { safe: true, isExternalHttps: true };
+  } catch {
+    return { safe: false, isExternalHttps: false };
+  }
+}
+
 /**
- * Warms a tenant-scoped Cache Storage bucket with same-origin / Supabase / menu images
+ * Warms a tenant-scoped Cache Storage bucket with same-origin, Supabase public media,
+ * and safe external HTTPS menu images (including `opaque` responses when CORS is absent)
  * so item cards, logos, and covers render smoothly when offline.
  */
 export async function prewarmTenantImageCache(
@@ -932,37 +1229,62 @@ export async function prewarmTenantImageCache(
     new Set(
       urls
         .map((u) => (u || "").trim())
-        .filter(
-          (u) =>
-            u.length > 0 &&
-            (u.startsWith("https://") || u.startsWith("/")) &&
-            !u.startsWith("/api/admin") &&
-            !u.startsWith("/api/auth")
-        )
+        .filter((u) => u.length > 0 && isSafePrewarmImageUrl(u).safe)
         .slice(0, 48)
     )
   );
   if (uniqueUrls.length === 0) return;
 
   try {
-    const cache = await caches.open(`menuz-tenant-media-${safeKey}`);
+    const cacheName = `menuz-tenant-media-${safeKey}`;
+    const cache = await caches.open(cacheName);
     await Promise.allSettled(
       uniqueUrls.map(async (rawUrl) => {
+        const meta = isSafePrewarmImageUrl(rawUrl);
+        if (!meta.safe) return;
+        const existing = await cache.match(rawUrl);
+        if (existing) return;
+
         try {
-          const existing = await cache.match(rawUrl);
-          if (existing) return;
           const res = await fetch(rawUrl, {
             mode: "cors",
             credentials: "omit",
           });
-          if (res.ok) {
+          const ct = res.headers?.get?.("Content-Type") || "";
+          const cc = res.headers?.get?.("Cache-Control") || "";
+          if (
+            res.ok &&
+            res.status === 200 &&
+            !/\b(private|no-store)\b/i.test(cc) &&
+            (!ct || ct.toLowerCase().startsWith("image/"))
+          ) {
             await cache.put(rawUrl, res.clone());
+            return;
           }
         } catch {
-          // Ignore CORS-blocked third-party URLs silently
+          // If external public HTTPS image lacks CORS headers, fall back to safe `no-cors` opaque fetch
+          if (meta.isExternalHttps) {
+            try {
+              const opaqueRes = await fetch(rawUrl, {
+                mode: "no-cors",
+                credentials: "omit",
+              });
+              if (opaqueRes.type === "opaque" && opaqueRes.status === 0) {
+                await cache.put(rawUrl, opaqueRes.clone());
+              }
+            } catch {
+              // Ignore unreachable image silently
+            }
+          }
         }
       })
     );
+
+    const keys = await cache.keys();
+    if (keys.length > MAX_TENANT_IMAGE_ENTRIES) {
+      const excess = keys.slice(0, keys.length - MAX_TENANT_IMAGE_ENTRIES);
+      await Promise.all(excess.map((req) => cache.delete(req)));
+    }
   } catch {
     // Ignore CacheStorage quota errors
   }

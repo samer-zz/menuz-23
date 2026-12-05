@@ -383,19 +383,22 @@ test("v5.1 Menu Feedback Security: anonymous POST validated, client_admin GET st
               }),
             };
           }
-          return {
-            select: () => ({
-              order: () => ({
-                limit: async () => ({
-                  data: [{ id: "fb-1", rating: 5, comment: "ممتاز" }],
-                  error: null,
-                }),
-                eq: () => ({
-                  limit: async () => ({ data: [], error: null }),
-                }),
+          const chain = {
+            select: () => chain,
+            order: () => chain,
+            range: () => chain,
+            limit: () => chain,
+            eq: () => chain,
+            gte: () => chain,
+            ilike: () => chain,
+            then: (resolve) =>
+              resolve({
+                data: [{ id: "fb-1", rating: 5, comment: "ممتاز" }],
+                count: 1,
+                error: null,
               }),
-            }),
           };
+          return chain;
         },
       }),
     },

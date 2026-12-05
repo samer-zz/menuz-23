@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -44,6 +44,7 @@ import { cn, formatArabicDate } from "@/lib/utils";
 import type {
   Category,
   ContactMessage,
+  FeedbackPaginationMeta,
   FeedbackSummaryStats,
   MenuFeedback,
   MenuItem,
@@ -54,6 +55,16 @@ import type {
   TenantNotification,
   Wallet,
 } from "@/types/database";
+
+const FEEDBACK_PAGE_SIZE = 25;
+
+interface ActiveFeedbackFilters {
+  tenantId: string;
+  rating: string;
+  channel: string;
+  period: string;
+  search: string;
+}
 
 type AdminTab =
   | "overview"
@@ -75,7 +86,9 @@ export function SuperAdminClient({
   platformSummary,
   messages: initialMessages,
   feedback: initialFeedback = [],
-  feedbackSummary: initialFeedbackSummary,
+  feedbackSummary: initialFeedbackSummary = null,
+  feedbackStatsAvailable: initialFeedbackStatsAvailable,
+  feedbackPagination: initialFeedbackPagination,
 }: {
   profile: Profile;
   tenants: Tenant[];
@@ -88,7 +101,9 @@ export function SuperAdminClient({
   platformSummary: PlatformAnalyticsSummary;
   messages: ContactMessage[];
   feedback?: MenuFeedback[];
-  feedbackSummary?: FeedbackSummaryStats;
+  feedbackSummary?: FeedbackSummaryStats | null;
+  feedbackStatsAvailable?: boolean;
+  feedbackPagination?: FeedbackPaginationMeta;
 }) {
   const router = useRouter();
   const { theme, toggleTheme, toast } = useApp();
@@ -100,9 +115,28 @@ export function SuperAdminClient({
   const [messages, setMessages] = useState<ContactMessage[]>(initialMessages);
   const [feedbackList, setFeedbackList] =
     useState<MenuFeedback[]>(initialFeedback);
+  const resolvedInitialStatsAvailable =
+    typeof initialFeedbackStatsAvailable === "boolean"
+      ? initialFeedbackStatsAvailable && Boolean(initialFeedbackSummary)
+      : Boolean(initialFeedbackSummary);
+  const [feedbackStatsAvailable, setFeedbackStatsAvailable] = useState<boolean>(
+    resolvedInitialStatsAvailable
+  );
   const [serverFeedbackSummary, setServerFeedbackSummary] =
     useState<FeedbackSummaryStats | null>(
-      initialFeedbackSummary ?? platformSummary?.feedback_summary ?? null
+      resolvedInitialStatsAvailable ? initialFeedbackSummary : null
+    );
+  const [feedbackPagination, setFeedbackPagination] =
+    useState<FeedbackPaginationMeta>(
+      initialFeedbackPagination ?? {
+        page: 1,
+        pageSize: FEEDBACK_PAGE_SIZE,
+        totalCount: resolvedInitialStatsAvailable
+          ? (initialFeedbackSummary?.total_count ?? null)
+          : null,
+        totalPages: null,
+        hasMore: initialFeedback.length >= FEEDBACK_PAGE_SIZE,
+      }
     );
   const [feedbackTenantFilter, setFeedbackTenantFilter] =
     useState<string>("all");
@@ -110,6 +144,18 @@ export function SuperAdminClient({
     useState<string>("all");
   const [feedbackChannelFilter, setFeedbackChannelFilter] =
     useState<string>("all");
+  const [feedbackPeriodFilter, setFeedbackPeriodFilter] =
+    useState<string>("all");
+  const [feedbackSearchInput, setFeedbackSearchInput] = useState<string>("");
+  const [loadingFeedbackFilters, setLoadingFeedbackFilters] =
+    useState<boolean>(false);
+  const [loadingMoreFeedback, setLoadingMoreFeedback] =
+    useState<boolean>(false);
+  const [feedbackFetchError, setFeedbackFetchError] = useState<string | null>(
+    null
+  );
+  const feedbackReqSeqRef = useRef(0);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [mustChange, setMustChange] = useState(profile.must_change_password);
   const [qrTenant, setQrTenant] = useState<Tenant | null>(null);
@@ -333,7 +379,11 @@ export function SuperAdminClient({
         toast("تم تحديث بيانات الجهة", "success");
       } else {
         setTenants((p) => [data.tenant, ...p]);
-        toast("تم إنشاء الجهة بنجاح!", "success");
+        if (data.seedWarning) {
+          toast(data.seedWarning, "info");
+        } else {
+          toast("تم إنشاء الجهة بنجاح!", "success");
+        }
       }
       setTenantModalOpen(false);
     } finally {
@@ -415,143 +465,269 @@ export function SuperAdminClient({
     toast("تم تحديث حالة الرسالة", "success");
   };
 
-  const refreshFeedbackFromServer = async (nextTenantId: string) => {
-    setFeedbackTenantFilter(nextTenantId);
-    try {
+  const buildFeedbackParams = useCallback(
+    (
+      filters: ActiveFeedbackFilters,
+      extra?: { page?: number; pageSize?: number }
+    ) => {
       const qs = new URLSearchParams();
-      if (nextTenantId !== "all") {
-        qs.set("tenantId", nextTenantId);
+      if (typeof extra?.page === "number") {
+        qs.set("page", String(extra.page));
       }
-      const res = await fetch(`/api/menu-feedback?${qs.toString()}`);
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.ok) {
-        if (Array.isArray(json.feedback)) {
-          setFeedbackList(json.feedback as MenuFeedback[]);
+      if (typeof extra?.pageSize === "number") {
+        qs.set("pageSize", String(extra.pageSize));
+      }
+      if (filters.tenantId && filters.tenantId !== "all") {
+        qs.set("tenantId", filters.tenantId);
+      }
+      if (filters.rating && filters.rating !== "all") {
+        qs.set("rating", filters.rating);
+      }
+      if (filters.channel && filters.channel !== "all") {
+        qs.set("channel", filters.channel);
+      }
+      if (filters.period && filters.period !== "all") {
+        qs.set("period", filters.period);
+      }
+      if (filters.search.trim().length > 0) {
+        qs.set("q", filters.search.trim());
+      }
+      return qs;
+    },
+    []
+  );
+
+  const fetchFeedbackFromServer = useCallback(
+    async (opts: {
+      page: number;
+      append: boolean;
+      filters: ActiveFeedbackFilters;
+    }) => {
+      const reqId = ++feedbackReqSeqRef.current;
+      if (opts.append) {
+        setLoadingMoreFeedback(true);
+      } else {
+        setLoadingFeedbackFilters(true);
+      }
+      setFeedbackFetchError(null);
+
+      try {
+        const qs = buildFeedbackParams(opts.filters, {
+          page: opts.page,
+          pageSize: FEEDBACK_PAGE_SIZE,
+        });
+        const res = await fetch(`/api/menu-feedback?${qs.toString()}`, {
+          cache: "no-store",
+        });
+        const json = await res.json().catch(() => null);
+        if (reqId !== feedbackReqSeqRef.current) return;
+
+        if (!res.ok || !json?.ok) {
+          setFeedbackFetchError(
+            json?.error || "تعذر جلب التقييمات من الخادم حالياً"
+          );
+          if (!opts.append) {
+            setFeedbackStatsAvailable(false);
+            setServerFeedbackSummary(null);
+          }
+          return;
         }
-        if (json.summary) {
-          setServerFeedbackSummary(json.summary as FeedbackSummaryStats);
+
+        const incomingRows = Array.isArray(json.feedback)
+          ? (json.feedback as MenuFeedback[])
+          : [];
+
+        if (opts.append) {
+          setFeedbackList((prev) => {
+            const seen = new Set(prev.map((item) => item.id));
+            return [
+              ...prev,
+              ...incomingRows.filter((item) => !seen.has(item.id)),
+            ];
+          });
+        } else {
+          setFeedbackList(incomingRows);
+        }
+
+        const hasFullStats = Boolean(json.statsAvailable && json.summary);
+        setFeedbackStatsAvailable(hasFullStats);
+        setServerFeedbackSummary(
+          hasFullStats ? (json.summary as FeedbackSummaryStats) : null
+        );
+
+        if (json.pagination) {
+          setFeedbackPagination(json.pagination as FeedbackPaginationMeta);
+        } else {
+          setFeedbackPagination({
+            page: opts.page,
+            pageSize: FEEDBACK_PAGE_SIZE,
+            totalCount: hasFullStats
+              ? Number(json.summary.total_count ?? 0)
+              : null,
+            totalPages: null,
+            hasMore: incomingRows.length === FEEDBACK_PAGE_SIZE,
+          });
+        }
+      } catch {
+        if (reqId !== feedbackReqSeqRef.current) return;
+        setFeedbackFetchError("تعذر الاتصال بالخادم لجلب التقييمات");
+      } finally {
+        if (reqId === feedbackReqSeqRef.current) {
+          setLoadingFeedbackFilters(false);
+          setLoadingMoreFeedback(false);
         }
       }
-    } catch {
-      // Keep local list if offline
+    },
+    [buildFeedbackParams]
+  );
+
+  const applyFeedbackFilterPatch = (patch: Partial<ActiveFeedbackFilters>) => {
+    const nextFilters: ActiveFeedbackFilters = {
+      tenantId: patch.tenantId ?? feedbackTenantFilter,
+      rating: patch.rating ?? feedbackRatingFilter,
+      channel: patch.channel ?? feedbackChannelFilter,
+      period: patch.period ?? feedbackPeriodFilter,
+      search: patch.search ?? feedbackSearchInput,
+    };
+
+    if (patch.tenantId !== undefined) setFeedbackTenantFilter(patch.tenantId);
+    if (patch.rating !== undefined) setFeedbackRatingFilter(patch.rating);
+    if (patch.channel !== undefined) setFeedbackChannelFilter(patch.channel);
+    if (patch.period !== undefined) setFeedbackPeriodFilter(patch.period);
+    if (patch.search !== undefined) setFeedbackSearchInput(patch.search);
+
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
     }
+
+    void fetchFeedbackFromServer({
+      page: 1,
+      append: false,
+      filters: nextFilters,
+    });
+  };
+
+  const handleFeedbackSearchChange = (value: string) => {
+    setFeedbackSearchInput(value);
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+    }
+    const snapshotFilters: ActiveFeedbackFilters = {
+      tenantId: feedbackTenantFilter,
+      rating: feedbackRatingFilter,
+      channel: feedbackChannelFilter,
+      period: feedbackPeriodFilter,
+      search: value,
+    };
+    searchDebounceRef.current = setTimeout(() => {
+      void fetchFeedbackFromServer({
+        page: 1,
+        append: false,
+        filters: snapshotFilters,
+      });
+    }, 320);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const loadNextFeedbackPage = () => {
+    if (loadingMoreFeedback || loadingFeedbackFilters || !feedbackPagination.hasMore) {
+      return;
+    }
+    void fetchFeedbackFromServer({
+      page: feedbackPagination.page + 1,
+      append: true,
+      filters: {
+        tenantId: feedbackTenantFilter,
+        rating: feedbackRatingFilter,
+        channel: feedbackChannelFilter,
+        period: feedbackPeriodFilter,
+        search: feedbackSearchInput,
+      },
+    });
   };
 
   const deleteFeedbackItem = async (id: string) => {
-    const target = feedbackList.find((f) => f.id === id);
-    const res = await fetch(
-      `/api/menu-feedback?id=${encodeURIComponent(id)}`,
-      { method: "DELETE" }
-    );
+    const currentFilters: ActiveFeedbackFilters = {
+      tenantId: feedbackTenantFilter,
+      rating: feedbackRatingFilter,
+      channel: feedbackChannelFilter,
+      period: feedbackPeriodFilter,
+      search: feedbackSearchInput,
+    };
+    const delParams = buildFeedbackParams(currentFilters);
+    delParams.set("id", id);
+
+    const res = await fetch(`/api/menu-feedback?${delParams.toString()}`, {
+      method: "DELETE",
+    });
     if (!res.ok) {
       toast("تعذر حذف التقييم", "error");
       return;
     }
-    setFeedbackList((prev) => prev.filter((f) => f.id !== id));
-    if (target && serverFeedbackSummary) {
-      const prevTotal = Math.max(0, Number(serverFeedbackSummary.total_count) - 1);
-      const prevPos = Math.max(
-        0,
-        Number(serverFeedbackSummary.positive_count ?? 0) -
-          (target.rating >= 4 ? 1 : 0)
-      );
-      const prevNotes = Math.max(
-        0,
-        Number(serverFeedbackSummary.with_notes_count ?? 0) -
-          (target.comment && target.comment.trim().length > 0 ? 1 : 0)
-      );
-      setServerFeedbackSummary({
-        ...serverFeedbackSummary,
-        total_count: prevTotal,
-        positive_count: prevPos,
-        positive_pct:
-          prevTotal > 0 ? Math.round((prevPos / prevTotal) * 100) : 0,
-        with_notes_count: prevNotes,
-      });
-    }
+
+    const remainingLocal = feedbackList.filter((f) => f.id !== id);
+    setFeedbackList(remainingLocal);
     toast("تم حذف التقييم", "info");
-  };
 
-  // Computed Menu Feedback stats (Super Admin exclusive — uses full-table summary when rating/channel sub-filters are 'all')
-  const feedbackStats = useMemo(() => {
-    const filtered = feedbackList.filter((f) => {
-      if (
-        feedbackTenantFilter !== "all" &&
-        f.tenant_id !== feedbackTenantFilter
-      ) {
-        return false;
+    // Always re-fetch exact server stats under active filters after deletion
+    try {
+      const statsQs = buildFeedbackParams(currentFilters, {
+        page: 1,
+        pageSize: remainingLocal.length === 0 ? FEEDBACK_PAGE_SIZE : 1,
+      });
+      const refreshRes = await fetch(
+        `/api/menu-feedback?${statsQs.toString()}`,
+        { cache: "no-store" }
+      );
+      const refreshJson = await refreshRes.json().catch(() => null);
+      if (refreshRes.ok && refreshJson?.ok) {
+        const hasFullStats = Boolean(
+          refreshJson.statsAvailable && refreshJson.summary
+        );
+        setFeedbackStatsAvailable(hasFullStats);
+        setServerFeedbackSummary(
+          hasFullStats ? (refreshJson.summary as FeedbackSummaryStats) : null
+        );
+        if (remainingLocal.length === 0 && Array.isArray(refreshJson.feedback)) {
+          setFeedbackList(refreshJson.feedback as MenuFeedback[]);
+          if (refreshJson.pagination) {
+            setFeedbackPagination(
+              refreshJson.pagination as FeedbackPaginationMeta
+            );
+          }
+        } else if (refreshJson.pagination) {
+          const nextTotal =
+            typeof refreshJson.pagination.totalCount === "number"
+              ? refreshJson.pagination.totalCount
+              : null;
+          setFeedbackPagination((prev) => ({
+            ...prev,
+            totalCount: nextTotal,
+            totalPages:
+              typeof nextTotal === "number"
+                ? Math.max(1, Math.ceil(nextTotal / prev.pageSize))
+                : null,
+            hasMore:
+              typeof nextTotal === "number"
+                ? remainingLocal.length < nextTotal
+                : prev.hasMore,
+          }));
+        }
       }
-      if (
-        feedbackRatingFilter !== "all" &&
-        String(f.rating) !== feedbackRatingFilter
-      ) {
-        return false;
-      }
-      if (
-        feedbackChannelFilter !== "all" &&
-        f.share_channel !== feedbackChannelFilter
-      ) {
-        return false;
-      }
-      return true;
-    });
-
-    const hasSubFilter =
-      feedbackRatingFilter !== "all" || feedbackChannelFilter !== "all";
-
-    if (!hasSubFilter && serverFeedbackSummary) {
-      const totalCount = Number(serverFeedbackSummary.total_count ?? 0);
-      const avg = Number(serverFeedbackSummary.avg_rating ?? 0);
-      const posCount =
-        typeof serverFeedbackSummary.positive_count === "number"
-          ? serverFeedbackSummary.positive_count
-          : Number(serverFeedbackSummary.stars_4 ?? 0) +
-            Number(serverFeedbackSummary.stars_5 ?? 0);
-      const positivePct =
-        typeof serverFeedbackSummary.positive_pct === "number"
-          ? serverFeedbackSummary.positive_pct
-          : totalCount > 0
-            ? Math.round((posCount / totalCount) * 100)
-            : 0;
-      const withNotes =
-        typeof serverFeedbackSummary.with_notes_count === "number"
-          ? serverFeedbackSummary.with_notes_count
-          : filtered.filter((f) => f.comment && f.comment.trim().length > 0)
-              .length;
-
-      return {
-        filtered,
-        count: totalCount,
-        avg: Math.round(avg * 10) / 10,
-        positivePct,
-        withNotes,
-      };
+    } catch {
+      // Keep local list if offline; mark full stats unavailable if out of sync
+      setFeedbackStatsAvailable(false);
+      setServerFeedbackSummary(null);
     }
-
-    const count = filtered.length;
-    const avg =
-      count > 0
-        ? Math.round(
-            (filtered.reduce((acc, f) => acc + Number(f.rating || 0), 0) /
-              count) *
-              10
-          ) / 10
-        : 0;
-    const positiveCount = filtered.filter((f) => f.rating >= 4).length;
-    const positivePct =
-      count > 0 ? Math.round((positiveCount / count) * 100) : 0;
-    const withNotes = filtered.filter(
-      (f) => f.comment && f.comment.trim().length > 0
-    ).length;
-
-    return { filtered, count, avg, positivePct, withNotes };
-  }, [
-    feedbackList,
-    feedbackTenantFilter,
-    feedbackRatingFilter,
-    feedbackChannelFilter,
-    serverFeedbackSummary,
-  ]);
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -636,9 +812,16 @@ export function SuperAdminClient({
               },
               {
                 key: "feedback",
-                label: `تقييمات المنيو (${
-                  serverFeedbackSummary?.total_count ?? feedbackList.length
-                })`,
+                label:
+                  typeof (
+                    serverFeedbackSummary?.total_count ??
+                    feedbackPagination.totalCount
+                  ) === "number"
+                    ? `تقييمات المنيو (${
+                        serverFeedbackSummary?.total_count ??
+                        feedbackPagination.totalCount
+                      })`
+                    : "تقييمات المنيو",
                 icon: Star,
               },
               {
@@ -686,7 +869,7 @@ export function SuperAdminClient({
         {/* SUPER ADMIN EXCLUSIVE: MENU EXPERIENCE FEEDBACK */}
         {tab === "feedback" && (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
                 <h2 className="text-xl font-extrabold flex items-center gap-2">
                   <Star className="w-5 h-5 text-amber-400 fill-amber-400" />
@@ -698,13 +881,24 @@ export function SuperAdminClient({
                 </p>
               </div>
 
-              {/* Filters */}
+              {/* Server-Side Filters (Tenant, Rating, Channel, Period, Search) */}
               <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[200px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={feedbackSearchInput}
+                    onChange={(e) => handleFeedbackSearchChange(e.target.value)}
+                    placeholder="بحث في نص المقترحات..."
+                    className="w-full rounded-xl pr-8 pl-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15 focus:outline-none focus:border-brand-orange"
+                  />
+                </div>
+
                 <select
                   value={feedbackTenantFilter}
-                  onChange={(e) => {
-                    void refreshFeedbackFromServer(e.target.value);
-                  }}
+                  onChange={(e) =>
+                    applyFeedbackFilterPatch({ tenantId: e.target.value })
+                  }
                   className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
                 >
                   <option value="all">جميع الجهات</option>
@@ -717,7 +911,9 @@ export function SuperAdminClient({
 
                 <select
                   value={feedbackRatingFilter}
-                  onChange={(e) => setFeedbackRatingFilter(e.target.value)}
+                  onChange={(e) =>
+                    applyFeedbackFilterPatch({ rating: e.target.value })
+                  }
                   className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
                 >
                   <option value="all">جميع التقييمات (1★ - 5★)</option>
@@ -730,24 +926,67 @@ export function SuperAdminClient({
 
                 <select
                   value={feedbackChannelFilter}
-                  onChange={(e) => setFeedbackChannelFilter(e.target.value)}
+                  onChange={(e) =>
+                    applyFeedbackFilterPatch({ channel: e.target.value })
+                  }
                   className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
                 >
                   <option value="all">جميع القنوات</option>
                   <option value="whatsapp">عبر واتساب</option>
                   <option value="sms">عبر رسالة SMS</option>
+                  <option value="general">مشاركة عامة</option>
+                </select>
+
+                <select
+                  value={feedbackPeriodFilter}
+                  onChange={(e) =>
+                    applyFeedbackFilterPatch({ period: e.target.value })
+                  }
+                  className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
+                >
+                  <option value="all">كل الفترات</option>
+                  <option value="24h">آخر 24 ساعة</option>
+                  <option value="7d">آخر 7 أيام</option>
+                  <option value="30d">آخر 30 يوماً</option>
                 </select>
               </div>
             </div>
 
-            {/* Feedback KPI Cards */}
+            {feedbackFetchError && (
+              <div
+                role="alert"
+                className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/30 text-xs font-bold text-rose-400"
+              >
+                {feedbackFetchError}
+              </div>
+            )}
+
+            {(!feedbackStatsAvailable || !serverFeedbackSummary) && (
+              <div
+                role="status"
+                data-testid="feedback-stats-unavailable"
+                className="rounded-2xl p-4 bg-amber-500/12 border border-amber-500/35 flex items-start gap-2.5 text-xs font-bold text-amber-300"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  الإحصاءات الكاملة غير متاحة حالياً — تعذر جلب التجميع الشامل
+                  المطابق للفلاتر من الخادم (أو لم تُطبّق الهجرة 009 بعد). لا يتم
+                  عرض أرقام جزئية مضللة، ويمكنك تصفح كافة السجلات عبر الصفحات
+                  أدناه.
+                </span>
+              </div>
+            )}
+
+            {/* Feedback KPI Cards (Full-Dataset Server Aggregation Only) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="rounded-2xl p-4 glass-panel">
                 <p className="text-xs text-slate-400 font-bold">
                   إجمالي التقييمات
                 </p>
                 <p className="text-2xl font-extrabold mt-1">
-                  {feedbackStats.count}
+                  {feedbackStatsAvailable && serverFeedbackSummary
+                    ? serverFeedbackSummary.total_count
+                    : "—"}
                 </p>
               </div>
               <div className="rounded-2xl p-4 glass-panel">
@@ -755,7 +994,13 @@ export function SuperAdminClient({
                   متوسط التقييم العام
                 </p>
                 <p className="text-2xl font-extrabold mt-1 text-amber-400">
-                  {feedbackStats.avg} / 5
+                  {feedbackStatsAvailable && serverFeedbackSummary
+                    ? `${
+                        Math.round(
+                          Number(serverFeedbackSummary.avg_rating ?? 0) * 10
+                        ) / 10
+                      } / 5`
+                    : "—"}
                 </p>
               </div>
               <div className="rounded-2xl p-4 glass-panel">
@@ -763,7 +1008,9 @@ export function SuperAdminClient({
                   نسبة الرضا الإيجابي (4★+)
                 </p>
                 <p className="text-2xl font-extrabold mt-1 text-emerald-500">
-                  {feedbackStats.positivePct}%
+                  {feedbackStatsAvailable && serverFeedbackSummary
+                    ? `${serverFeedbackSummary.positive_pct ?? 0}%`
+                    : "—"}
                 </p>
               </div>
               <div className="rounded-2xl p-4 glass-panel">
@@ -771,24 +1018,34 @@ export function SuperAdminClient({
                   مقترحات مكتوبة للتطوير
                 </p>
                 <p className="text-2xl font-extrabold mt-1 text-sky-400">
-                  {feedbackStats.withNotes}
+                  {feedbackStatsAvailable && serverFeedbackSummary
+                    ? (serverFeedbackSummary.with_notes_count ?? 0)
+                    : "—"}
                 </p>
               </div>
             </div>
 
+            {loadingFeedbackFilters && (
+              <p className="text-xs text-slate-400 font-bold">
+                جاري تحديث نتائج الفلترة من الخادم...
+              </p>
+            )}
+
             {/* Feedback List */}
-            {feedbackStats.filtered.length === 0 ? (
+            {feedbackList.length === 0 ? (
               <div className="rounded-3xl p-10 text-center glass-panel text-sm text-slate-400">
                 لا توجد تقييمات مطابقة للفلتر المحدد حالياً.
               </div>
             ) : (
               <div className="space-y-3">
-                {feedbackStats.filtered.map((fb) => {
+                {feedbackList.map((fb) => {
                   const matchedTenant = tenants.find(
                     (t) => t.id === fb.tenant_id
                   );
                   const tName =
-                    fb.tenants?.name_ar || matchedTenant?.name_ar || "جهة غير معروفة";
+                    fb.tenants?.name_ar ||
+                    matchedTenant?.name_ar ||
+                    "جهة غير معروفة";
                   const tSlugRef =
                     fb.tenants?.slug || matchedTenant?.slug || "";
 
@@ -833,8 +1090,8 @@ export function SuperAdminClient({
                               {fb.share_channel === "whatsapp"
                                 ? "عبر واتساب"
                                 : fb.share_channel === "sms"
-                                ? "عبر رسالة SMS"
-                                : "عام"}
+                                  ? "عبر رسالة SMS"
+                                  : "مشاركة عامة"}
                             </span>
                           )}
                         </div>
@@ -865,6 +1122,28 @@ export function SuperAdminClient({
                     </div>
                   );
                 })}
+
+                {/* Incremental Pagination Footer */}
+                <div className="pt-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <p className="text-xs text-slate-400 font-bold">
+                    {typeof feedbackPagination.totalCount === "number"
+                      ? `عرض ${feedbackList.length} من أصل ${feedbackPagination.totalCount} تقييم`
+                      : `عرض ${feedbackList.length} تقييم`}
+                  </p>
+
+                  {feedbackPagination.hasMore && (
+                    <button
+                      type="button"
+                      disabled={loadingMoreFeedback || loadingFeedbackFilters}
+                      onClick={loadNextFeedbackPage}
+                      className="rounded-xl px-5 py-2.5 text-xs font-bold bg-orange-gradient text-white shadow-orange-glow disabled:opacity-50"
+                    >
+                      {loadingMoreFeedback
+                        ? "جاري تحميل الدفعة التالية..."
+                        : "تحميل المزيد من التقييمات"}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -98,6 +98,7 @@ import {
   loadRestorableOrderSnapshot,
   loadTenantViewMode,
   prewarmTenantImageCache,
+  reconcileOfflineMirrorsAfterSwSync,
   saveOfflineCart,
   saveOfflineMenuSnapshot,
   saveRestorableOrderSnapshot,
@@ -416,10 +417,25 @@ export function PublicMenuClient({
         void flushPendingMenuFeedback();
       }
     };
+    const handlePageShow = () => {
+      if (navigator.onLine) {
+        void flushPendingAnalyticsEvents();
+        void flushPendingMenuFeedback();
+      }
+    };
+    const handleSwMessage = (ev: MessageEvent) => {
+      if (ev.data && ev.data.type === "MENUZ_SW_QUEUE_FLUSHED") {
+        void reconcileOfflineMirrorsAfterSwSync();
+      }
+    };
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener("pageshow", handlePageShow);
     document.addEventListener("visibilitychange", handleVisibility);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", handleSwMessage);
+    }
 
     if (navigator.onLine && items.length > 0) {
       saveOfflineMenuSnapshot({
@@ -457,7 +473,11 @@ export function PublicMenuClient({
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("pageshow", handlePageShow);
       document.removeEventListener("visibilitychange", handleVisibility);
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+      }
     };
   }, [
     tenant,

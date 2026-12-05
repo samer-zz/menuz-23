@@ -169,13 +169,25 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
+  let seedApplied = false;
+  let seedWarning: string | null = null;
   if (seedDemoTemplate && data?.id) {
-    await seedRichShowcaseMenuIfEmpty(ctx.supabase, data.id, {
+    const seedRes = await seedRichShowcaseMenuIfEmpty(ctx.supabase, data.id, {
       isPlatformDemo: false,
     });
+    seedApplied = seedRes.seeded;
+    if (!seedRes.ok) {
+      seedWarning =
+        "تم إنشاء الجهة بنجاح، لكن تعذرت تهيئة القالب الافتراضي؛ يمكنك المحاولة مجدداً أو إضافة الأقسام يدوياً.";
+    }
   }
 
-  return NextResponse.json({ ok: true, tenant: data });
+  return NextResponse.json({
+    ok: true,
+    tenant: data,
+    seedApplied,
+    ...(seedWarning ? { seedWarning } : {}),
+  });
 }
 
 export async function PATCH(request: NextRequest) {

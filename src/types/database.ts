@@ -261,6 +261,14 @@ export interface FeedbackSummaryStats {
   sms_count?: number;
 }
 
+export interface FeedbackPaginationMeta {
+  page: number;
+  pageSize: number;
+  totalCount: number | null;
+  totalPages: number | null;
+  hasMore: boolean;
+}
+
 export interface PlatformAnalyticsSummary {
   period: "24h" | "7d" | "30d";
   timezone: string;

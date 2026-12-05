@@ -1,11 +1,41 @@
 -- ============================================================
 -- MENUZ v5.1.1 — Controlled Technical Fixes Migration (Additive & Idempotent)
--- 1. Add share_channel ('whatsapp' | 'sms' | 'general') to public.menu_feedback
---    and update submit_menu_feedback with backward-compatible default parameter.
--- 2. Add get_menu_feedback_stats RPC for exact full-table / filtered aggregation
---    (never truncated by UI row pagination) and enrich get_platform_analytics_summary.
--- 3. Strengthen reorder_tenant_entities with explicit category_id scope verification
---    for category_items and featured_items validation.
+--
+-- PRE-APPROVAL SIGNATURE & DEPENDENCY AUDIT:
+-- 1. Replaced Function Signature #1:
+--      OLD (008_menuz_v5_1_features.sql):
+--        public.submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz)
+--      NEW (009_menuz_v5_1_1_fixes.sql):
+--        public.submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz, text default null)
+--      Rationale:
+--        Adds optional `p_share_channel` ('whatsapp' | 'sms' | 'general') with DEFAULT NULL
+--        so both 6-arg legacy callers and 7-arg v5.1.1 callers resolve unambiguously.
+--        Dropping the 6-arg overload first (after verifying zero `pg_depend` dependents)
+--        prevents PostgreSQL SQLSTATE 42725 ("function is not unique") overload ambiguity.
+--
+-- 2. Replaced Function Signature #2:
+--      OLD (008_menuz_v5_1_features.sql):
+--        public.reorder_tenant_entities(uuid, text, uuid[])
+--      NEW (009_menuz_v5_1_1_fixes.sql):
+--        public.reorder_tenant_entities(uuid, text, uuid[], uuid default null)
+--      Rationale:
+--        Adds `p_category_id` scope enforcement for `category_items` and strict
+--        `is_featured = true` enforcement for `featured_items`, closing any direct
+--        RPC cross-category or cross-tenant bypass while preventing SQLSTATE 42725
+--        overload ambiguity for 3-arg callers.
+--
+-- 3. In-Place Replaced Signature (Unchanged Arity):
+--      public.get_platform_analytics_summary(text)
+--      Rationale:
+--        Enriches `feedback_summary` with `positive_count`, `positive_pct`,
+--        `with_notes_count`, `whatsapp_count`, and `sms_count` + NULL-safe role guard.
+--
+-- 4. New Function Signature:
+--      public.get_menu_feedback_stats(uuid, integer, text, text, text)
+--      Rationale:
+--        Computes exact full-dataset KPI aggregations across all active server filters
+--        (tenant, rating, period, search, share_channel) exclusively for Super Admin / service_role.
+--
 -- Strictly zero destructive DDL (no DROP TABLE, no DROP COLUMN, no data deletion).
 -- ============================================================
 
@@ -30,9 +60,27 @@ create index if not exists idx_menu_feedback_channel_created_desc
   on public.menu_feedback (share_channel, created_at desc)
   where share_channel is not null;
 
--- Update submit_menu_feedback with optional 7th parameter p_share_channel (default null)
--- Drops 6-arg signature cleanly ONLY inside transaction before creating 7-arg with default null
--- so both 6-arg and 7-arg PostgREST/SQL callers resolve unambiguously.
+-- Pre-flight dependency check before dropping 6-arg submit_menu_feedback overload
+do $$
+declare
+  v_old_oid oid;
+  v_dep_list text;
+begin
+  v_old_oid := to_regprocedure('public.submit_menu_feedback(uuid,uuid,integer,text,text,timestamp with time zone)');
+  if v_old_oid is not null then
+    select string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), ', ')
+    into v_dep_list
+    from pg_depend d
+    where d.refclassid = 'pg_proc'::regclass
+      and d.refobjid = v_old_oid
+      and d.deptype not in ('i', 'p', 'e');
+
+    if v_dep_list is not null then
+      raise exception 'Cannot drop legacy submit_menu_feedback(6-arg): dependent objects exist: %', v_dep_list;
+    end if;
+  end if;
+end $$;
+
 drop function if exists public.submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz);
 
 create or replace function public.submit_menu_feedback(
@@ -56,6 +104,12 @@ declare
   v_ts timestamptz := now();
   v_id uuid;
 begin
+  -- Defense-in-depth: strictly restrict feedback insertion to service_role (and DB migration owner)
+  if coalesce(auth.role(), '') <> 'service_role'
+     and current_user not in ('postgres', 'supabase_admin') then
+    raise exception 'Forbidden: submit_menu_feedback requires service_role' using errcode = '42501';
+  end if;
+
   if p_tenant_id is null or p_client_submission_id is null then
     raise exception 'Missing required identifiers';
   end if;
@@ -117,7 +171,7 @@ $$;
 revoke all on function public.submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz, text) from public, anon, authenticated;
 grant execute on function public.submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz, text) to service_role;
 
--- 2. Exact Full-Table / Filtered Menu Feedback Aggregation RPC (Super Admin Exclusive)
+-- 2. Exact Full-Table / Filtered Menu Feedback Aggregation RPC (Super Admin / service_role Exclusive)
 create or replace function public.get_menu_feedback_stats(
   p_tenant_id uuid default null,
   p_rating integer default null,
@@ -133,14 +187,22 @@ set search_path = public
 as $$
 declare
   v_since timestamptz := null;
-  v_clean_search text := nullif(regexp_replace(btrim(coalesce(p_search, '')), '[%_]', '', 'g'), '');
+  v_clean_search text := nullif(left(btrim(regexp_replace(coalesce(p_search, ''), '[%_\\]', '', 'g')), 80), '');
   v_clean_channel text := lower(nullif(btrim(coalesce(p_share_channel, '')), ''));
   v_result jsonb;
 begin
-  if auth.role() <> 'service_role' then
+  if coalesce(auth.role(), '') <> 'service_role' then
     if auth.uid() is null or not public.is_super_admin() then
       raise exception 'Forbidden' using errcode = '42501';
     end if;
+  end if;
+
+  if p_rating is not null and (p_rating < 1 or p_rating > 5) then
+    raise exception 'Invalid rating filter' using errcode = '22023';
+  end if;
+
+  if v_clean_channel is not null and v_clean_channel not in ('whatsapp', 'sms', 'general') then
+    raise exception 'Invalid share_channel filter' using errcode = '22023';
   end if;
 
   if p_period = '24h' then
@@ -171,7 +233,7 @@ begin
     and (p_rating is null or f.rating = p_rating)
     and (v_since is null or f.created_at >= v_since)
     and (v_clean_channel is null or f.share_channel = v_clean_channel)
-    and (v_clean_search is null or f.comment ilike ('%' || left(v_clean_search, 80) || '%'));
+    and (v_clean_search is null or f.comment ilike ('%' || v_clean_search || '%'));
 
   return v_result;
 end;
@@ -181,6 +243,7 @@ revoke all on function public.get_menu_feedback_stats(uuid, integer, text, text,
 grant execute on function public.get_menu_feedback_stats(uuid, integer, text, text, text) to authenticated, service_role;
 
 -- Update get_platform_analytics_summary so feedback_summary includes exact channel & notes breakdown
+-- and uses NULL-safe coalesce(auth.role(), '') Super Admin / service_role authorization check
 create or replace function public.get_platform_analytics_summary(
   p_period text default '7d'
 )
@@ -199,7 +262,7 @@ declare
   v_tenants_breakdown jsonb;
   v_feedback_summary jsonb;
 begin
-  if auth.role() <> 'service_role' then
+  if coalesce(auth.role(), '') <> 'service_role' then
     if auth.uid() is null or not public.is_super_admin() then
       raise exception 'Forbidden' using errcode = '42501';
     end if;
@@ -331,7 +394,28 @@ $$;
 revoke all on function public.get_platform_analytics_summary(text) from public, anon;
 grant execute on function public.get_platform_analytics_summary(text) to authenticated, service_role;
 
--- 3. Strengthen reorder_tenant_entities with category_id scope enforcement
+-- 3. Strengthen reorder_tenant_entities with strict tenant & category_id scope enforcement
+-- Pre-flight dependency check before dropping 3-arg reorder_tenant_entities overload
+do $$
+declare
+  v_old_oid oid;
+  v_dep_list text;
+begin
+  v_old_oid := to_regprocedure('public.reorder_tenant_entities(uuid,text,uuid[])');
+  if v_old_oid is not null then
+    select string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), ', ')
+    into v_dep_list
+    from pg_depend d
+    where d.refclassid = 'pg_proc'::regclass
+      and d.refobjid = v_old_oid
+      and d.deptype not in ('i', 'p', 'e');
+
+    if v_dep_list is not null then
+      raise exception 'Cannot drop legacy reorder_tenant_entities(3-arg): dependent objects exist: %', v_dep_list;
+    end if;
+  end if;
+end $$;
+
 drop function if exists public.reorder_tenant_entities(uuid, text, uuid[]);
 
 create or replace function public.reorder_tenant_entities(
@@ -349,10 +433,12 @@ declare
   v_len integer := coalesce(array_length(p_ordered_ids, 1), 0);
   v_distinct_len integer := 0;
   v_owned_count integer := 0;
+  v_cat_owned_count integer := 0;
   v_distinct_cats integer := 0;
+  v_resolved_cat_id uuid := null;
   v_updated integer := 0;
 begin
-  if auth.role() <> 'service_role' then
+  if coalesce(auth.role(), '') <> 'service_role' then
     if auth.uid() is null then
       raise exception 'Unauthorized' using errcode = '42501';
     end if;
@@ -361,12 +447,16 @@ begin
     end if;
   end if;
 
+  if p_tenant_id is null then
+    raise exception 'Missing tenant_id' using errcode = '22023';
+  end if;
+
   if p_entity_type not in ('categories', 'category_items', 'featured_items') then
-    raise exception 'Invalid entity_type';
+    raise exception 'Invalid entity_type' using errcode = '22023';
   end if;
 
   if v_len < 1 or v_len > 500 then
-    raise exception 'Invalid ordered_ids length';
+    raise exception 'Invalid ordered_ids length' using errcode = '22023';
   end if;
 
   select count(distinct x) into v_distinct_len
@@ -374,7 +464,7 @@ begin
   where x is not null;
 
   if v_distinct_len <> v_len then
-    raise exception 'Duplicate or null IDs are not allowed';
+    raise exception 'Duplicate or null IDs are not allowed' using errcode = '22023';
   end if;
 
   if p_entity_type = 'categories' then
@@ -395,6 +485,18 @@ begin
 
     get diagnostics v_updated = row_count;
   elsif p_entity_type = 'category_items' then
+    -- Step A: verify every item belongs to p_tenant_id (prevents cross-tenant probe/bypass)
+    select count(*), count(distinct category_id), min(category_id::text)::uuid
+    into v_owned_count, v_distinct_cats, v_resolved_cat_id
+    from public.menu_items
+    where tenant_id = p_tenant_id
+      and id = any(p_ordered_ids);
+
+    if v_owned_count <> v_len then
+      raise exception 'Cross-tenant or missing item ID' using errcode = '42501';
+    end if;
+
+    -- Step B: enforce strict single-category isolation
     if p_category_id is not null then
       if not exists (
         select 1 from public.categories
@@ -403,27 +505,19 @@ begin
         raise exception 'Invalid category_id for tenant' using errcode = '42501';
       end if;
 
-      select count(*) into v_owned_count
+      select count(*) into v_cat_owned_count
       from public.menu_items
       where tenant_id = p_tenant_id
         and category_id = p_category_id
         and id = any(p_ordered_ids);
 
-      if v_owned_count <> v_len then
-        raise exception 'Item does not belong to target category or tenant' using errcode = '22023';
+      if v_cat_owned_count <> v_len then
+        raise exception 'Item does not belong to target category' using errcode = '22023';
       end if;
+
+      v_resolved_cat_id := p_category_id;
     else
-      select count(*), count(distinct category_id)
-      into v_owned_count, v_distinct_cats
-      from public.menu_items
-      where tenant_id = p_tenant_id
-        and id = any(p_ordered_ids);
-
-      if v_owned_count <> v_len then
-        raise exception 'Cross-tenant or missing item ID' using errcode = '42501';
-      end if;
-
-      if v_distinct_cats > 1 then
+      if v_distinct_cats <> 1 or v_resolved_cat_id is null then
         raise exception 'Cannot reorder items across multiple categories simultaneously' using errcode = '22023';
       end if;
     end if;
@@ -434,7 +528,7 @@ begin
     from unnest(p_ordered_ids) with ordinality as ord(id, pos)
     where m.id = ord.id
       and m.tenant_id = p_tenant_id
-      and (p_category_id is null or m.category_id = p_category_id);
+      and m.category_id = v_resolved_cat_id;
 
     get diagnostics v_updated = row_count;
   else
