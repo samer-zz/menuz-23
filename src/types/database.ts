@@ -1,10 +1,11 @@
 export type UserRole = "super_admin" | "client_admin";
 
-export type MenuBadge =
-  | "best_seller"
-  | "new"
-  | "limited_offer"
-  | "unavailable";
+export type ItemBadge = "new" | "best_seller" | "limited_offer" | "unavailable";
+export type MenuBadge = ItemBadge;
+
+export type MenuViewMode = "cards" | "list" | "classic";
+
+export type PaymentMethod = "cash_on_delivery" | "wallet";
 
 export interface Tenant {
   id: string;
@@ -30,11 +31,12 @@ export interface Tenant {
   text_color?: string | null;
   button_text_color?: string | null;
   currency: string;
+  timezone?: string | null;
   is_active: boolean;
-  is_demo: boolean;
-  suspended_message: string;
-  created_at: string;
-  updated_at: string;
+  is_demo?: boolean;
+  suspended_message?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Profile {
@@ -45,7 +47,7 @@ export interface Profile {
   tenant_id: string | null;
   must_change_password: boolean;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface Category {
@@ -58,6 +60,47 @@ export interface Category {
   created_at: string;
 }
 
+export interface MenuItemVariant {
+  id: string;
+  name: string;
+  price: number;
+  is_available: boolean;
+  sort_order: number;
+}
+
+export interface ModifierOption {
+  id: string;
+  name: string;
+  price_delta: number;
+  is_available: boolean;
+  sort_order: number;
+}
+export type MenuModifierOption = ModifierOption;
+
+export type ModifierGroupKind = "flavor" | "extra" | "custom";
+
+export interface ModifierGroup {
+  id: string;
+  name: string;
+  group_kind?: ModifierGroupKind;
+  required: boolean;
+  selection_type: "single" | "multiple";
+  min_selection: number;
+  max_selection: number;
+  sort_order: number;
+  options: ModifierOption[];
+}
+export type MenuModifierGroup = ModifierGroup;
+
+export interface SelectedModifierSummary {
+  groupId: string;
+  groupName: string;
+  groupKind?: ModifierGroupKind;
+  optionId: string;
+  optionName: string;
+  priceDelta: number;
+}
+
 export interface MenuItem {
   id: string;
   tenant_id: string;
@@ -68,13 +111,16 @@ export interface MenuItem {
   price: number;
   original_price: number | null;
   image_url: string | null;
-  is_available: boolean;
+  badges: ItemBadge[];
   is_featured: boolean;
-  badges: MenuBadge[];
-  sort_order: number;
+  featured_sort_order?: number | null;
+  variants?: MenuItemVariant[];
+  modifier_groups?: ModifierGroup[];
+  is_available: boolean;
   views_count: number;
+  sort_order: number;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface Offer {
@@ -82,8 +128,10 @@ export interface Offer {
   tenant_id: string;
   title: string;
   description: string | null;
-  badge_text: string;
   discount_text: string | null;
+  discount_percentage?: number | null;
+  badge_text: string | null;
+  image_url?: string | null;
   starts_at: string | null;
   ends_at: string | null;
   is_active: boolean;
@@ -94,9 +142,10 @@ export interface Wallet {
   id: string;
   tenant_id: string;
   name: string;
-  account_number: string;
   account_name: string | null;
+  account_number: string;
   logo_url: string | null;
+  notes?: string | null;
   is_active: boolean;
   sort_order: number;
   created_at: string;
@@ -107,16 +156,17 @@ export interface TenantNotification {
   tenant_id: string;
   title: string;
   body: string;
-  expires_at: string;
   scheduled_for?: string | null;
+  expires_at: string;
   push_sent?: boolean;
   push_status?:
     | "pending"
+    | "sending"
     | "sent"
     | "partial"
     | "failed"
-    | "vapid_not_configured"
-    | "no_subscribers";
+    | "no_subscribers"
+    | "vapid_not_configured";
   push_attempts?: number;
   push_last_error?: string | null;
   push_last_attempt_at?: string | null;
@@ -124,64 +174,114 @@ export interface TenantNotification {
   created_at: string;
 }
 
-export interface OrderItemSnapshot {
-  item_id: string;
-  name: string;
-  quantity: number;
-  unit_price: number;
-  line_total: number;
-}
-
-export interface OrderRecord {
-  id: string;
-  tenant_id: string | null;
-  tenant_name_snapshot?: string | null;
-  order_number: string;
-  idempotency_key: string;
-  customer_name: string | null;
-  customer_phone: string | null;
-  order_type: "delivery" | "pickup";
-  delivery_address: string | null;
-  payment_method: "cash" | "wallet";
-  wallet_name: string | null;
-  transaction_ref: string | null;
-  notes: string | null;
-  items_snapshot: OrderItemSnapshot[];
-  computed_total: number;
-  currency: string;
-  channel: "whatsapp" | "sms" | "direct";
-  status: "sent" | "confirmed" | "completed" | "cancelled";
-  created_at: string;
-}
-
-export interface OrderFeedback {
+export interface PushSubscriptionRow {
   id: string;
   tenant_id: string;
-  order_id: string | null;
-  rating: number;
-  comment: string | null;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string | null;
+  is_active: boolean;
   created_at: string;
 }
 
 export interface AnalyticsEvent {
   id: string;
   tenant_id: string;
-  event_type: "menu_scan" | "item_view" | "order_submit";
+  event_type: "menu_scan" | "item_view" | "order_submit" | "pwa_install";
   item_id: string | null;
+  client_event_id?: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
 }
 
-export interface AuditLog {
+export interface HourlyBucket {
+  hour: number;
+  count: number;
+}
+
+export interface TenantAnalyticsKpis {
+  scans_24h: number;
+  scans_7d: number;
+  scans_30d: number;
+  scans_total: number;
+  item_views_24h: number;
+  item_views_7d: number;
+  item_views_30d: number;
+  item_views_total: number;
+  orders_24h: number;
+  orders_7d: number;
+  orders_30d: number;
+  orders_total: number;
+  orders_whatsapp_total: number;
+  orders_sms_total: number;
+  orders_whatsapp_period?: number;
+  orders_sms_period?: number;
+  pwa_installs_24h: number;
+  pwa_installs_7d: number;
+  pwa_installs_30d: number;
+  pwa_installs_total: number;
+  pwa_confirmed_total: number;
+  pwa_standalone_total: number;
+}
+
+export interface TenantAnalyticsSummary {
+  tenant_id: string;
+  timezone: string;
+  period: "24h" | "7d" | "30d";
+  kpis: TenantAnalyticsKpis;
+  hourly_scans: HourlyBucket[];
+  hourly_orders: HourlyBucket[];
+}
+
+export interface TenantComparisonRow {
+  tenant_id: string;
+  slug: string;
+  name_ar: string;
+  scans_period: number;
+  scans_total: number;
+  item_views_period: number;
+  orders_period: number;
+  orders_total: number;
+  pwa_installs_total: number;
+}
+
+export interface FeedbackSummaryStats {
+  total_count: number;
+  avg_rating: number;
+  stars_1: number;
+  stars_2: number;
+  stars_3: number;
+  stars_4: number;
+  stars_5: number;
+}
+
+export interface PlatformAnalyticsSummary {
+  period: "24h" | "7d" | "30d";
+  timezone: string;
+  kpis: TenantAnalyticsKpis;
+  hourly_scans: HourlyBucket[];
+  hourly_orders: HourlyBucket[];
+  tenants_breakdown: TenantComparisonRow[];
+  feedback_summary: FeedbackSummaryStats;
+}
+
+export interface MenuFeedbackRow {
   id: string;
-  actor_id: string | null;
-  actor_email: string | null;
-  action: string;
-  target_type: string;
-  target_id: string | null;
-  details: Record<string, unknown>;
+  tenant_id: string;
+  client_submission_id?: string | null;
+  rating: number;
+  comment: string | null;
+  customer_phone?: string | null;
+  share_channel?: "whatsapp" | "sms" | "general" | null;
+  tenants?: {
+    name_ar: string;
+    slug: string;
+  } | null;
   created_at: string;
 }
+
+export type MenuFeedback = MenuFeedbackRow;
 
 export interface ContactMessage {
   id: string;
@@ -191,4 +291,13 @@ export interface ContactMessage {
   message: string;
   status: "new" | "reviewed" | "resolved";
   created_at: string;
+}
+
+export interface CartItem {
+  cartLineId: string;
+  item: MenuItem;
+  quantity: number;
+  unitPrice: number;
+  selectedVariant?: MenuItemVariant | null;
+  selectedModifiers?: SelectedModifierSummary[];
 }

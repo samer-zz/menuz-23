@@ -43,7 +43,7 @@ function loadTsModule(relPath, mocks = {}) {
   return mod.exports;
 }
 
-test("v5.0 Local Invoice Formatter: optional fields, offline & unconfirmed notices, WhatsApp/SMS URLs", () => {
+test("v5.1 Clean Customer Invoice Formatter: omits technical disclaimers, formats variants/modifiers, and adds warm closing", () => {
   const utils = loadTsModule("src/lib/utils.ts");
 
   const ref = utils.generateLocalInvoiceRef();
@@ -55,10 +55,16 @@ test("v5.0 Local Invoice Formatter: optional fields, offline & unconfirmed notic
     invoiceRef: ref,
     createdAt: 1795000000000,
     items: [
-      { name: "نودلز كلاسيك", quantity: 2, price: 1200 },
+      {
+        name: "عصير مانجو طازج",
+        quantity: 2,
+        price: 700,
+        variantName: "وسط",
+        modifiersSummary: ["إضافات: قطع فواكه (+200 ر.ي)"],
+      },
       { name: "مشروب كركديه", quantity: 1, price: 500 },
     ],
-    total: 2900,
+    total: 1900,
     orderType: "pickup",
     paymentMethod: "wallet",
     walletName: "جيب",
@@ -68,22 +74,34 @@ test("v5.0 Local Invoice Formatter: optional fields, offline & unconfirmed notic
   });
 
   assert.ok(text.includes("مطعم إندوميتو"));
-  assert.ok(text.includes(ref));
-  assert.ok(text.includes("نودلز كلاسيك × 2"));
-  assert.ok(text.includes("2,900 ر.ي"));
-  assert.ok(text.includes("غير مؤكدة من المطعم"));
-  assert.ok(text.includes("أُنشئت أثناء عدم الاتصال"));
+  assert.ok(text.includes("عصير مانجو طازج × 2"));
+  assert.ok(text.includes("الحجم: وسط"));
+  assert.ok(text.includes("إضافات: قطع فواكه"));
+  assert.ok(text.includes("1,900 ر.ي"));
   assert.ok(text.includes("مرفق صورة الإشعار"));
+  assert.ok(
+    text.includes(
+      "عليك بالعافية، ونأمل أن نكون دائمًا عند حسن ظنك، ونسعد بخدمتك مجددًا."
+    )
+  );
+  // Technical v5.0 disclaimers must NOT appear in v5.1 customer invoices
+  assert.equal(text.includes(ref), false);
+  assert.equal(text.includes("رقم مرجعي محلي"), false);
+  assert.equal(text.includes("غير مؤكدة من المطعم"), false);
+  assert.equal(text.includes("أُنشئت أثناء عدم الاتصال"), false);
   // Optional fields omitted cleanly when not supplied
   assert.equal(text.includes("👤 *العميل:*"), false);
   assert.equal(text.includes("📱 *الجوال:*"), false);
-  assert.equal(text.includes("🔢 *رقم العملية المرجعي:*"), false);
+  assert.equal(text.includes("🔢 *رقم العملية:*"), false);
 
   const waUrl = utils.buildWhatsAppUrl("776951100", text);
   assert.ok(waUrl.startsWith("https://wa.me/967776951100?text="));
 
   const smsUrl = utils.buildSmsUrl("776951100", text);
   assert.ok(smsUrl.startsWith("sms:776951100?body="));
+
+  const iosSmsUrl = utils.buildSmsUrl("776951100", text, true);
+  assert.ok(iosSmsUrl.startsWith("sms:776951100&body="));
 });
 
 test("v5.0 Multi-Tenant PWA Manifest: immutable tenant.id & tenant-scoped scope/start_url", async () => {

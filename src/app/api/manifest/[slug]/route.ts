@@ -1,93 +1,187 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabase } from "@/lib/supabase/server";
+import { normalizeHexColor } from "@/lib/theme-colors";
+import {
+  buildTenantIconUrl,
+  computeTenantAssetVersion,
+} from "@/lib/pwa-version";
+
+const SLUG_RE = /^[a-z0-9-]+$/;
 
 export async function GET(
   _request: NextRequest,
-  { params }: { params: Promise<{ slug: string }> }
+  context: { params: Promise<{ slug: string }> }
 ) {
-  const { slug } = await params;
-  const normalizedSlug = slug?.trim().toLowerCase();
+  const { slug: rawSlug } = await context.params;
+  const slug = (rawSlug ?? "").trim().toLowerCase();
 
-  let manifestId = "/";
-  let appName = "مينوز | MENUZ — المنيو الرقمي الذكي";
-  let shortName = "MENUZ";
-  let description =
-    "امسح.. اطلب.. واستمتع | القائمة الرقمية الذكية.. لتجربة فريدة";
-  let startUrl = "/";
-  let scope = "/";
-  let themeColor = "#0B2D5B";
-  let backgroundColor = "#040E21";
-  let iconUrl192 = "/icons/icon-192.png";
-  let iconUrl512 = "/icons/icon-512.png";
-
-  if (normalizedSlug && normalizedSlug !== "default") {
-    try {
-      const supabase = await createServerSupabase();
-      const { data: tenant } = await supabase
-        .from("tenants")
-        .select(
-          "id, slug, name_ar, name_en, description, primary_color, background_color, logo_url, is_active"
-        )
-        .eq("slug", normalizedSlug)
-        .maybeSingle();
-
-      if (tenant && tenant.is_active) {
-        const encodedSlug = encodeURIComponent(tenant.slug);
-        // Immutable tenant UUID-based manifest ID prevents collisions across tenants
-        manifestId = `/pwa/${tenant.id}`;
-        scope = `/m/${encodedSlug}`;
-        startUrl = `/m/${encodedSlug}?source=pwa&tid=${encodeURIComponent(tenant.id)}`;
-        appName = `${tenant.name_ar} — منيو مينوز`;
-        shortName = (tenant.name_en || tenant.name_ar).slice(0, 18);
-        description =
-          tenant.description ||
-          `تصفح واطلب مباشرة من منيو ${tenant.name_ar} عبر مينوز`;
-        themeColor = tenant.primary_color || "#0B2D5B";
-        backgroundColor = tenant.background_color || "#040E21";
-
-        const cacheBust = tenant.id.slice(0, 8);
-        iconUrl192 = `/api/manifest/${encodedSlug}/icon?size=192&v=${cacheBust}`;
-        iconUrl512 = `/api/manifest/${encodedSlug}/icon?size=512&v=${cacheBust}`;
+  if (!slug || !SLUG_RE.test(slug)) {
+    return NextResponse.json(
+      {
+        error: "tenant_not_found",
+        message: "معرف المنيو غير صالح أو غير موجود",
+      },
+      {
+        status: 404,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
       }
-    } catch {
-      // Fallback safely to root start_url
-    }
+    );
   }
 
+  let tenant: {
+    id: string;
+    slug: string;
+    name_ar: string;
+    name_en: string | null;
+    description: string | null;
+    primary_color: string;
+    accent_color?: string | null;
+    background_color?: string | null;
+    logo_url: string | null;
+    is_active: boolean;
+    updated_at?: string | null;
+  } | null = null;
+
+  try {
+    const supabase = await createServerSupabase();
+    const res = await supabase
+      .from("tenants")
+      .select(
+        "id, slug, name_ar, name_en, description, primary_color, accent_color, background_color, logo_url, is_active, updated_at"
+      )
+      .eq("slug", slug)
+      .maybeSingle();
+
+    if (res.error) {
+      return NextResponse.json(
+        {
+          error: "manifest_temporarily_unavailable",
+          message: "تعذر تحميل بيانات التطبيق مؤقتاً",
+        },
+        {
+          status: 503,
+          headers: {
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Retry-After": "5",
+          },
+        }
+      );
+    }
+
+    tenant = res.data;
+  } catch {
+    return NextResponse.json(
+      {
+        error: "manifest_temporarily_unavailable",
+        message: "تعذر الاتصال بخدمة البيانات مؤقتاً",
+      },
+      {
+        status: 503,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "Retry-After": "5",
+        },
+      }
+    );
+  }
+
+  if (!tenant) {
+    return NextResponse.json(
+      {
+        error: "tenant_not_found",
+        message: "هذا المنيو غير موجود",
+      },
+      {
+        status: 404,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+      }
+    );
+  }
+
+  if (!tenant.is_active) {
+    return NextResponse.json(
+      {
+        error: "tenant_inactive",
+        installable: false,
+        message: "هذا المنيو متوقف مؤقتاً ولا يمكن تثبيته حالياً",
+      },
+      {
+        status: 403,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+      }
+    );
+  }
+
+  const encodedSlug = encodeURIComponent(tenant.slug);
+  const versionToken = computeTenantAssetVersion({
+    id: tenant.id,
+    logo_url: tenant.logo_url,
+    primary_color: tenant.primary_color,
+    accent_color: tenant.accent_color ?? "#FF7A00",
+    background_color: tenant.background_color ?? null,
+    name_ar: tenant.name_ar,
+    name_en: tenant.name_en,
+    updated_at: tenant.updated_at ?? undefined,
+  });
+
+  const themeColor = normalizeHexColor(tenant.primary_color, "#0B2D5B");
+  const backgroundColor = normalizeHexColor(
+    tenant.background_color || tenant.primary_color,
+    "#040E21"
+  );
+
+  const shortName = tenant.name_ar.trim().slice(0, 24) || tenant.slug;
+  const fullName =
+    tenant.name_en && tenant.name_en.trim()
+      ? `${tenant.name_ar} | ${tenant.name_en.trim()}`
+      : tenant.name_ar;
+
   const manifest = {
-    id: manifestId,
-    name: appName,
+    id: `/pwa/${tenant.id}`,
+    name: fullName,
     short_name: shortName,
-    description,
-    start_url: startUrl,
-    scope,
+    description:
+      tenant.description?.trim() ||
+      `المنيو الرقمي التفاعلي لـ ${tenant.name_ar}`,
+    start_url: `/m/${encodedSlug}?source=pwa&tid=${encodeURIComponent(
+      tenant.id
+    )}`,
+    scope: `/m/${encodedSlug}`,
     display: "standalone",
-    background_color: backgroundColor,
-    theme_color: themeColor,
-    orientation: "portrait-primary",
+    orientation: "portrait",
     dir: "rtl",
     lang: "ar",
+    background_color: backgroundColor,
+    theme_color: themeColor,
+    categories: ["food", "shopping", "lifestyle"],
+    prefer_related_applications: false,
     icons: [
       {
-        src: iconUrl192,
+        src: buildTenantIconUrl(tenant.slug, 192, versionToken, "any"),
         sizes: "192x192",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: iconUrl192,
-        sizes: "192x192",
-        type: "image/png",
-        purpose: "maskable",
-      },
-      {
-        src: iconUrl512,
+        src: buildTenantIconUrl(tenant.slug, 512, versionToken, "any"),
         sizes: "512x512",
         type: "image/png",
         purpose: "any",
       },
       {
-        src: iconUrl512,
+        src: buildTenantIconUrl(tenant.slug, 192, versionToken, "maskable"),
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "maskable",
+      },
+      {
+        src: buildTenantIconUrl(tenant.slug, 512, versionToken, "maskable"),
         sizes: "512x512",
         type: "image/png",
         purpose: "maskable",
@@ -95,10 +189,11 @@ export async function GET(
     ],
   };
 
-  return NextResponse.json(manifest, {
+  return new NextResponse(JSON.stringify(manifest), {
+    status: 200,
     headers: {
       "Content-Type": "application/manifest+json; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": "public, max-age=0, must-revalidate",
     },
   });
 }

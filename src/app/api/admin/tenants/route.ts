@@ -108,6 +108,7 @@ const tenantSchema = z.object({
     .optional()
     .nullable(),
   currency: z.string().trim().min(1).max(20).default("ر.ي"),
+  timezone: z.string().trim().min(2).max(80).default("Asia/Aden").optional(),
   is_active: z.boolean().default(true),
   is_demo: z.boolean().optional(),
   seedDemoTemplate: z.boolean().optional(),

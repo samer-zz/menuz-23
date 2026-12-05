@@ -23,12 +23,12 @@ import { PasswordChangeCard } from "./password-change-card";
 import { QrGeneratorModal } from "./qr-generator-modal";
 import { cn } from "@/lib/utils";
 import type {
-  AnalyticsEvent,
   Category,
   MenuItem,
   Offer,
   Profile,
   Tenant,
+  TenantAnalyticsSummary,
   TenantNotification,
   Wallet,
 } from "@/types/database";
@@ -37,13 +37,13 @@ type Tab = "menu" | "analytics" | "security";
 
 export function ClientDashboardClient({
   profile,
-  tenant,
+  tenant: initialTenant,
   categories,
   items,
   offers,
   wallets,
   notifications = [],
-  events,
+  analyticsSummary,
 }: {
   profile: Profile;
   tenant: Tenant | null;
@@ -52,10 +52,11 @@ export function ClientDashboardClient({
   offers: Offer[];
   wallets: Wallet[];
   notifications?: TenantNotification[];
-  events: AnalyticsEvent[];
+  analyticsSummary: TenantAnalyticsSummary;
 }) {
   const router = useRouter();
   const { theme, toggleTheme, toast } = useApp();
+  const [tenant, setTenant] = useState<Tenant | null>(initialTenant);
   const [tab, setTab] = useState<Tab>("menu");
   const [showQr, setShowQr] = useState(false);
   const [mustChange, setMustChange] = useState(profile.must_change_password);
@@ -177,9 +178,17 @@ export function ClientDashboardClient({
             <div className="flex flex-wrap gap-2">
               {(
                 [
-                  { key: "menu", label: "إدارة المنيو والعروض", icon: Utensils },
+                  {
+                    key: "menu",
+                    label: "إدارة المنيو والعروض",
+                    icon: Utensils,
+                  },
                   { key: "analytics", label: "إحصائيات الجهة", icon: BarChart3 },
-                  { key: "security", label: "الأمان وكلمة المرور", icon: KeyRound },
+                  {
+                    key: "security",
+                    label: "الأمان وكلمة المرور",
+                    icon: KeyRound,
+                  },
                 ] as const
               ).map((t) => (
                 <button
@@ -207,11 +216,18 @@ export function ClientDashboardClient({
                 offers={offers}
                 wallets={wallets}
                 notifications={notifications}
+                onTenantUpdated={(nextTenant) => setTenant(nextTenant)}
               />
             )}
 
             {tab === "analytics" && (
-              <AnalyticsCharts events={events} items={items} />
+              <AnalyticsCharts
+                initialSummary={analyticsSummary}
+                scope="tenant"
+                tenantId={tenant.id}
+                items={items}
+                currency={tenant.currency}
+              />
             )}
 
             {tab === "security" && (
@@ -225,7 +241,10 @@ export function ClientDashboardClient({
       </main>
 
       {showQr && tenant && (
-        <QrGeneratorModal tenant={tenant} onClose={() => setShowQr(false)} />
+        <QrGeneratorModal
+          tenant={tenant}
+          onClose={() => setShowQr(false)}
+        />
       )}
     </div>
   );

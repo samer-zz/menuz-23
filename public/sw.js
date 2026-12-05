@@ -1,74 +1,44 @@
-const SW_VERSION = "v6";
-const CORE_CACHE_NAME = `menuz-shell-${SW_VERSION}`;
-const SHARED_IMAGE_CACHE = `menuz-shared-images-${SW_VERSION}`;
-const TENANT_PAGE_CACHE_PREFIX = `menuz-tenant-pages-${SW_VERSION}-`;
-const TENANT_IMAGE_CACHE_PREFIX = `menuz-tenant-images-${SW_VERSION}-`;
-const MAX_CACHED_IMAGES_PER_BUCKET = 80;
+const CACHE_VERSION = "menuz-v5.1";
+const SHELL_CACHE = `${CACHE_VERSION}-shell`;
+const TENANT_HTML_CACHE = `${CACHE_VERSION}-tenant-pages`;
+const SHARED_IMAGE_CACHE = `${CACHE_VERSION}-shared-images`;
+const TENANT_MEDIA_PREFIX = "menuz-tenant-media-";
 
-const STATIC_ASSETS = [
-  "/",
+const SHELL_ASSETS = [
   "/offline",
   "/manifest.webmanifest",
-  "/branding/menuz1_logo.png",
-  "/branding/menuz2_logo.png",
-  "/branding/menuz_mark_white.png",
-  "/branding/menuz_mark_navy.png",
-  "/branding/samerz_logo.png",
-  "/branding/indomito_logo.png",
+  "/favicon.ico",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/apple-touch-icon.png",
+  "/branding/menuz1_logo.png",
+  "/branding/menuz2_logo.png",
+  "/branding/menuz_mark_navy.png",
+  "/branding/menuz_mark_white.png",
 ];
 
-function extractTenantSlugFromPath(pathname) {
-  const match = /^\/m\/([^/?#]+)/i.exec(pathname || "");
-  if (!match) return null;
-  return decodeURIComponent(match[1]).toLowerCase().replace(/[^a-z0-9_-]/g, "");
-}
+const MAX_TENANT_HTML_ENTRIES = 12;
+const MAX_SHARED_IMAGE_ENTRIES = 80;
 
-function getTenantPageCacheName(pathname) {
-  const slug = extractTenantSlugFromPath(pathname);
-  return slug ? `${TENANT_PAGE_CACHE_PREFIX}${slug}` : CORE_CACHE_NAME;
-}
-
-function getImageCacheName(request) {
+async function trimCache(cacheName, maxItems) {
   try {
-    if (request.referrer) {
-      const refUrl = new URL(request.referrer);
-      const slug = extractTenantSlugFromPath(refUrl.pathname);
-      if (slug) return `${TENANT_IMAGE_CACHE_PREFIX}${slug}`;
-    }
-    const reqUrl = new URL(request.url);
-    const manifestMatch = /^\/api\/manifest\/([^/?#]+)\/icon/i.exec(
-      reqUrl.pathname
-    );
-    if (manifestMatch) {
-      const slug = decodeURIComponent(manifestMatch[1])
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, "");
-      if (slug && slug !== "default") {
-        return `${TENANT_IMAGE_CACHE_PREFIX}${slug}`;
-      }
+    const cache = await caches.open(cacheName);
+    const keys = await cache.keys();
+    if (keys.length > maxItems) {
+      const excess = keys.slice(0, keys.length - maxItems);
+      await Promise.all(excess.map((req) => cache.delete(req)));
     }
   } catch {
-    // ignore URL parse errors
+    // Ignore quota/storage errors
   }
-  return SHARED_IMAGE_CACHE;
-}
-
-function isActiveMenuzCache(key) {
-  return (
-    key === CORE_CACHE_NAME ||
-    key === SHARED_IMAGE_CACHE ||
-    key.startsWith(TENANT_PAGE_CACHE_PREFIX) ||
-    key.startsWith(TENANT_IMAGE_CACHE_PREFIX)
-  );
 }
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CORE_CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch(() => {});
-    })
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .catch(() => {})
   );
   self.skipWaiting();
 });
@@ -77,182 +47,69 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.map((key) => {
-          // Clean only obsolete MENUZ caches; preserve v6 per-tenant caches and external caches
-          if (key.startsWith("menuz-") && !isActiveMenuzCache(key)) {
-            return caches.delete(key);
-          }
-          return Promise.resolve();
-        })
+        keys
+          .filter(
+            (key) =>
+              key !== SHELL_CACHE &&
+              key !== TENANT_HTML_CACHE &&
+              key !== SHARED_IMAGE_CACHE &&
+              !key.startsWith(TENANT_MEDIA_PREFIX)
+          )
+          .map((key) => caches.delete(key))
       )
     )
   );
   self.clients.claim();
 });
 
-self.addEventListener("message", (event) => {
-  const data = event.data;
-  if (!data || typeof data !== "object") return;
-  if (data.type === "MENUZ_CLEAR_TENANT_CACHE" && typeof data.slug === "string") {
-    const cleanSlug = data.slug.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    if (!cleanSlug) return;
-    event.waitUntil(
-      Promise.all([
-        caches.delete(`${TENANT_PAGE_CACHE_PREFIX}${cleanSlug}`),
-        caches.delete(`${TENANT_IMAGE_CACHE_PREFIX}${cleanSlug}`),
-      ])
-    );
-  }
-});
-
-async function trimImageCache(cacheName) {
-  const cache = await caches.open(cacheName);
-  const keys = await cache.keys();
-  if (keys.length > MAX_CACHED_IMAGES_PER_BUCKET) {
-    const excess = keys.length - MAX_CACHED_IMAGES_PER_BUCKET;
-    await Promise.all(keys.slice(0, excess).map((req) => cache.delete(req)));
-  }
-}
-
-self.addEventListener("fetch", (event) => {
-  const { request } = event;
-  if (request.method !== "GET") return;
-
-  const url = new URL(request.url);
-
-  // Never cache private APIs, auth routes, admin, or dashboard pages
-  if (
-    url.pathname.startsWith("/admin") ||
-    url.pathname.startsWith("/dashboard") ||
-    url.pathname.startsWith("/login") ||
-    url.pathname.startsWith("/auth") ||
-    (url.pathname.startsWith("/api/") &&
-      !url.pathname.startsWith("/api/manifest/"))
-  ) {
-    return;
-  }
-
-  // Navigation requests: Network first with tenant-isolated offline fallback
-  if (request.mode === "navigate") {
-    const pageCacheName = getTenantPageCacheName(url.pathname);
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok && response.type === "basic") {
-            const copy = response.clone();
-            caches.open(pageCacheName).then((cache) => {
-              // Store clean canonical pathname key as well as full request URL
-              cache.put(request, copy.clone()).catch(() => {});
-              if (url.search) {
-                cache.put(new Request(url.origin + url.pathname), copy).catch(() => {});
-              }
-            });
-          }
-          return response;
-        })
-        .catch(async () => {
-          const tenantCache = await caches.open(pageCacheName);
-          const cached =
-            (await tenantCache.match(request)) ||
-            (await tenantCache.match(url.origin + url.pathname)) ||
-            (await caches.match(request));
-          if (cached) {
-            const headers = new Headers(cached.headers);
-            headers.set("x-menuz-offline-cache", "1");
-            return new Response(cached.body, {
-              status: cached.status,
-              statusText: cached.statusText,
-              headers,
-            });
-          }
-          const offlinePage = await caches.match("/offline");
-          return (
-            offlinePage ||
-            new Response("Offline — تعذر الاتصال بالإنترنت", {
-              status: 503,
-              headers: { "Content-Type": "text/plain; charset=utf-8" },
-            })
-          );
-        })
-    );
-    return;
-  }
-
-  // Public images & branding/manifest icons: Stale-while-revalidate isolated per tenant bucket
-  if (
-    request.destination === "image" ||
-    url.pathname.startsWith("/branding/") ||
-    url.pathname.startsWith("/icons/") ||
-    url.pathname.startsWith("/api/manifest/")
-  ) {
-    const bucketName = getImageCacheName(request);
-    event.respondWith(
-      caches.open(bucketName).then(async (cache) => {
-        const cached = await cache.match(request);
-        const networkFetch = fetch(request)
-          .then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              cache
-                .put(request, copy)
-                .then(() => trimImageCache(bucketName))
-                .catch(() => {});
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || networkFetch;
-      })
-    );
-  }
-});
-
-// Tenant-isolated Web Push notification receiver
+// Web Push Notification listener (Tenant-Scoped Isolation)
 self.addEventListener("push", (event) => {
-  if (!event.data) return;
   let payload = {
-    tenantId: null,
-    tenantSlug: null,
     title: "مينوز | MENUZ",
-    body: "عرض جديد متاح الآن في المنيو",
-    icon: "/icons/icon-192.png",
-    tag: "menuz-general",
+    body: "لديك إشعار جديد",
     url: "/",
+    icon: "/icons/icon-192.png",
+    tenantId: "",
+    tenantSlug: "",
   };
-  try {
-    const parsed = event.data.json();
-    payload = { ...payload, ...parsed };
-  } catch {
-    payload.body = event.data.text();
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
   }
 
-  const tag =
-    payload.tag ||
-    (payload.tenantId ? `menuz-tenant-${payload.tenantId}` : "menuz-general");
+  const tag = payload.tenantId
+    ? `menuz-tenant-${payload.tenantId}`
+    : payload.tenantSlug
+    ? `menuz-slug-${payload.tenantSlug}`
+    : "menuz-notification";
 
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
       icon: payload.icon || "/icons/icon-192.png",
-      badge: "/icons/icon-192.png",
-      tag,
-      renotify: true,
+      badge: payload.icon || "/icons/icon-192.png",
       dir: "rtl",
       lang: "ar",
       data: {
         url: payload.url || "/",
-        tenantId: payload.tenantId || null,
-        tenantSlug: payload.tenantSlug || null,
+        tenantId: payload.tenantId || "",
+        tenantSlug: payload.tenantSlug || "",
       },
+      vibrate: [120, 60, 120],
+      tag,
+      renotify: true,
     })
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const data = event.notification.data || {};
-  const targetUrl = data.url || "/";
-  const targetPath = new URL(targetUrl, self.location.origin).pathname;
+  const targetUrl = event.notification.data?.url || "/";
 
   event.waitUntil(
     self.clients
@@ -261,11 +118,12 @@ self.addEventListener("notificationclick", (event) => {
         for (const client of clientList) {
           try {
             const clientPath = new URL(client.url).pathname;
+            const targetPath = new URL(targetUrl, self.location.origin).pathname;
             if (clientPath === targetPath && "focus" in client) {
               return client.focus();
             }
           } catch {
-            // ignore
+            // Ignore malformed URLs
           }
         }
         if (self.clients.openWindow) {
@@ -273,4 +131,190 @@ self.addEventListener("notificationclick", (event) => {
         }
       })
   );
+});
+
+function getImageCacheName(request) {
+  try {
+    const u = new URL(request.url);
+    const match = u.pathname.match(/\/menus-media\/([0-9a-f-]{36})\//i);
+    if (match && match[1]) {
+      return `${TENANT_MEDIA_PREFIX}${match[1]}`;
+    }
+  } catch {
+    // Fallback to shared image cache
+  }
+  return SHARED_IMAGE_CACHE;
+}
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+  const isSameOrigin = url.origin === self.location.origin;
+
+  // Never intercept Next.js RSC flight payloads, auth, dashboard, admin
+  if (
+    isSameOrigin &&
+    (url.pathname.startsWith("/admin") ||
+      url.pathname.startsWith("/dashboard") ||
+      url.pathname.startsWith("/login") ||
+      request.headers.get("RSC") === "1")
+  ) {
+    return;
+  }
+
+  // 1. Dynamic Tenant Manifest JSON (/api/manifest/[slug]):
+  // ALWAYS network-first so manifest changes, errors, and inactive states are never stale!
+  if (
+    isSameOrigin &&
+    url.pathname.startsWith("/api/manifest/") &&
+    !url.pathname.endsWith("/icon")
+  ) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200) {
+            const copy = response.clone();
+            caches
+              .open(SHELL_CACHE)
+              .then((cache) => cache.put(request, copy))
+              .catch(() => {});
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cached = await caches.match(request);
+          return (
+            cached ||
+            new Response(
+              JSON.stringify({ error: "offline_manifest_unavailable" }),
+              {
+                status: 503,
+                headers: { "Content-Type": "application/manifest+json" },
+              }
+            )
+          );
+        })
+    );
+    return;
+  }
+
+  // 2. Dynamic Tenant Icon (/api/manifest/[slug]/icon?size=...&purpose=...&v=...):
+  // Versioned URLs (?v=...) are safe to cache per exact URL; unversioned URLs use network-first
+  if (isSameOrigin && url.pathname.startsWith("/api/manifest/") && url.pathname.endsWith("/icon")) {
+    const hasVersion = url.searchParams.has("v");
+    event.respondWith(
+      caches.open(SHARED_IMAGE_CACHE).then(async (cache) => {
+        if (hasVersion) {
+          const cached = await cache.match(request);
+          if (cached) return cached;
+        }
+        try {
+          const response = await fetch(request);
+          if (response && response.status === 200) {
+            cache.put(request, response.clone()).catch(() => {});
+            trimCache(SHARED_IMAGE_CACHE, MAX_SHARED_IMAGE_ENTRIES);
+          }
+          return response;
+        } catch {
+          const fallbackCached = await cache.match(request);
+          return fallbackCached || caches.match("/icons/icon-192.png");
+        }
+      })
+    );
+    return;
+  }
+
+  // Never intercept any other API endpoints
+  if (isSameOrigin && url.pathname.startsWith("/api/")) {
+    return;
+  }
+
+  // 3. Navigation requests: network-first, tenant-isolated HTML fallback for /m/[slug], else /offline
+  if (request.mode === "navigate" && isSameOrigin) {
+    const isTenantMenu = url.pathname.startsWith("/m/");
+    const normalizedTenantKey = isTenantMenu
+      ? new Request(`${url.origin}${url.pathname}`)
+      : request;
+
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok && isTenantMenu) {
+            const copy = response.clone();
+            caches
+              .open(TENANT_HTML_CACHE)
+              .then(async (cache) => {
+                await cache.put(normalizedTenantKey, copy);
+                await trimCache(TENANT_HTML_CACHE, MAX_TENANT_HTML_ENTRIES);
+              })
+              .catch(() => {});
+          }
+          return response;
+        })
+        .catch(async () => {
+          if (isTenantMenu) {
+            const tenantCache = await caches.open(TENANT_HTML_CACHE);
+            const cachedMenu =
+              (await tenantCache.match(request)) ||
+              (await tenantCache.match(normalizedTenantKey));
+            if (cachedMenu) return cachedMenu;
+          }
+          const cachedExact = await caches.match(request);
+          if (cachedExact) return cachedExact;
+          const offlinePage = await caches.match("/offline");
+          return offlinePage || Response.error();
+        })
+    );
+    return;
+  }
+
+  // 4. Next.js immutable build chunks (_next/static): cache-first
+  if (isSameOrigin && url.pathname.startsWith("/_next/static/")) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response.ok) {
+          cache.put(request, response.clone()).catch(() => {});
+        }
+        return response;
+      })
+    );
+    return;
+  }
+
+  // 5. Menu images, logos, branding assets & Supabase storage images: stale-while-revalidate
+  const isSupabaseMedia =
+    url.hostname.endsWith(".supabase.co") &&
+    url.pathname.includes("/storage/v1/object/public/menus-media/");
+
+  if (
+    (isSameOrigin &&
+      (request.destination === "image" ||
+        url.pathname.startsWith("/branding/") ||
+        url.pathname.startsWith("/icons/"))) ||
+    isSupabaseMedia
+  ) {
+    const bucketName = getImageCacheName(request);
+    event.respondWith(
+      caches.open(bucketName).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkFetch = fetch(request)
+          .then((response) => {
+            if (response && response.ok) {
+              cache.put(request, response.clone()).catch(() => {});
+              if (bucketName === SHARED_IMAGE_CACHE) {
+                trimCache(SHARED_IMAGE_CACHE, MAX_SHARED_IMAGE_ENTRIES);
+              }
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
+      })
+    );
+  }
 });

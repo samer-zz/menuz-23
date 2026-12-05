@@ -1,75 +1,74 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
-import Image from "next/image";
-import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  MapPin,
-  Phone,
-  Instagram,
   Search,
   ShoppingBag,
   Plus,
   Minus,
   Trash2,
   X,
+  LayoutGrid,
+  List,
+  BookOpen,
+  Sparkles,
+  Flame,
+  MapPin,
+  Phone,
+  MessageCircle,
+  MessageSquare,
+  Bell,
+  BellRing,
   Copy,
   Check,
-  Sparkles,
-  Sun,
-  Moon,
-  ChevronDown,
-  ChevronUp,
   Truck,
   Store,
   Wallet as WalletIcon,
   Banknote,
-  MessageCircle,
-  MessageSquareText,
-  Lock,
-  PauseCircle,
+  Sun,
+  Moon,
+  Instagram,
+  Facebook,
+  AlertTriangle,
+  ChevronLeft,
   UtensilsCrossed,
-  Flame,
-  CupSoda,
-  Sandwich,
-  Bell,
-  BellRing,
-  LayoutGrid,
-  List,
-  BookOpen,
-  Home,
-  WifiOff,
-  RefreshCw,
-  RotateCcw,
-  Share2,
-  Loader2,
   ImagePlus,
+  RotateCcw,
 } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
+import type {
+  CartItem,
+  Category,
+  ItemBadge,
+  MenuItem,
+  MenuItemVariant,
+  MenuViewMode,
+  Offer,
+  PaymentMethod,
+  SelectedModifierSummary,
+  Tenant,
+  TenantNotification,
+  Wallet,
+} from "@/types/database";
 import { useApp } from "@/components/providers/theme-provider";
 import { MenuzLogo, SamerzLogo } from "@/components/ui/brand-logo";
-import { PwaInstallButton, PwaOnboardingHint } from "@/components/pwa/install-button";
-import { EmptyStateCard } from "@/components/ui/skeletons";
+import {
+  PwaInstallButton,
+  PwaOnboardingHint,
+} from "@/components/pwa/install-button";
 import {
   ThankYouFeedbackModal,
-  type CompletedOrderSummary,
+  type PostShareSession,
 } from "@/components/menu/thank-you-feedback-modal";
-import {
-  resolveTenantTheme,
-  type ResolvedTenantTheme,
-} from "@/lib/theme-colors";
-import {
-  loadTenantCartSnapshot,
-  loadTenantMenuSnapshot,
-  loadTenantViewMode,
-  prewarmTenantImageCache,
-  saveTenantCartSnapshot,
-  saveTenantMenuSnapshot,
-  saveTenantViewMode,
-  type OfflineViewMode,
-} from "@/lib/offline-store";
+import { ItemOptionsSheet } from "@/components/menu/item-options-sheet";
 import {
   buildSmsUrl,
   buildWhatsAppUrl,
@@ -77,353 +76,413 @@ import {
   formatArabicDate,
   formatInvoiceMessage,
   formatPrice,
-  generateLocalInvoiceRef,
-  isOfferCurrentlyActive,
-  normalizePhoneForWhatsApp,
+  generateClientUuid,
 } from "@/lib/utils";
-import type {
-  Category,
-  MenuBadge,
-  MenuItem,
-  Offer,
-  Tenant,
-  TenantNotification,
-  Wallet,
-} from "@/types/database";
+import {
+  buildCartLineId,
+  formatCartItemCustomizations,
+  getItemPriceDisplayInfo,
+  isItemEffectivelyAvailable,
+} from "@/lib/menu-variants";
+import {
+  buildTenantIconUrl,
+  buildTenantManifestUrl,
+  computeTenantAssetVersion,
+} from "@/lib/pwa-version";
+import {
+  flushPendingAnalyticsEvents,
+  flushPendingMenuFeedback,
+  loadOfflineCart,
+  loadOfflineMenuSnapshot,
+  prewarmTenantImageCache,
+  saveOfflineCart,
+  saveOfflineMenuSnapshot,
+  sendOrQueueAnalyticsEvent,
+} from "@/lib/offline-store";
+import { resolveTenantTheme, hexWithAlpha } from "@/lib/theme-colors";
+import { arDictionary } from "@/lib/i18n/ar";
 
-interface CartLine {
-  item: MenuItem;
-  quantity: number;
-}
-
-interface StoredLastOrder {
-  savedAt: number;
-  lines: Array<{ id: string; quantity: number }>;
-}
-
-const LAST_ORDER_TTL_MS = 15 * 60 * 1000;
-const MAX_PROOF_BYTES = 8 * 1024 * 1024;
-
-const BADGE_META: Record<MenuBadge, { label: string; className: string }> = {
-  best_seller: {
-    label: "🔥 الأكثر طلباً",
-    className: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-  },
-  new: {
-    label: "🆕 جديد",
-    className: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-  },
-  limited_offer: {
-    label: "⏰ عرض محدود",
-    className: "bg-amber-500/20 text-amber-300 border-amber-500/35",
-  },
-  unavailable: {
-    label: "🚫 غير متوفر",
-    className: "bg-rose-500/15 text-rose-400 border-rose-500/30",
-  },
-};
-
-function sanitizeExternalSocialUrl(
-  platform: "instagram" | "facebook" | "tiktok",
-  raw: string | null | undefined
-): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^(javascript|data|vbscript):/i.test(trimmed)) return null;
-
-  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
-    try {
-      const u = new URL(trimmed);
-      if (u.protocol === "https:" || u.protocol === "http:") return trimmed;
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  const handle = trimmed.replace(/^@+/, "");
-  if (!handle) return null;
-  if (platform === "instagram")
-    return `https://instagram.com/${encodeURIComponent(handle)}`;
-  if (platform === "facebook")
-    return `https://facebook.com/${encodeURIComponent(handle)}`;
-  return `https://tiktok.com/@${encodeURIComponent(handle)}`;
-}
-
-function DishArtFallback({
-  name,
-  themeColors,
-  compact = false,
-}: {
-  name: string;
-  themeColors: ResolvedTenantTheme;
-  compact?: boolean;
-}) {
-  const lower = name.toLowerCase();
-  const Icon =
-    lower.includes("كركديه") ||
-    lower.includes("عصير") ||
-    lower.includes("مشروب")
-      ? CupSoda
-      : lower.includes("سندوتش") || lower.includes("برجر")
-        ? Sandwich
-        : lower.includes("اندوميتو") || lower.includes("نودلز")
-          ? Flame
-          : UtensilsCrossed;
-
-  return (
-    <div
-      className="w-full h-full flex items-center justify-center relative overflow-hidden"
-      style={{
-        background: `linear-gradient(135deg, ${themeColors.primary} 0%, ${themeColors.background} 100%)`,
-      }}
-    >
-      <div
-        className="absolute -top-6 -right-6 w-16 h-16 rounded-full blur-xl opacity-30"
-        style={{ backgroundColor: themeColors.accent }}
-      />
-      <Icon
-        className={cn(
-          "relative z-10 drop-shadow",
-          compact ? "w-6 h-6" : "w-9 h-9"
-        )}
-        style={{ color: themeColors.accent }}
-      />
-    </div>
-  );
-}
-
-function TenantSocialIcons({
-  tenant,
-  themeColors,
-  inHeader = false,
-}: {
-  tenant: Tenant;
-  themeColors: ResolvedTenantTheme;
-  inHeader?: boolean;
-}) {
-  const whatsappDigits = normalizePhoneForWhatsApp(
-    tenant.whatsapp || tenant.phone
-  );
-  const instagramUrl = sanitizeExternalSocialUrl("instagram", tenant.instagram);
-  const facebookUrl = sanitizeExternalSocialUrl("facebook", tenant.facebook);
-  const tiktokUrl = sanitizeExternalSocialUrl("tiktok", tenant.tiktok);
-
-  const links: Array<{
-    key: string;
-    href: string;
-    label: string;
-    text: string;
-    external?: boolean;
-  }> = [];
-
-  if (tenant.phone) {
-    links.push({
-      key: "phone",
-      href: `tel:${tenant.phone.trim()}`,
-      label: "اتصال هاتفي",
-      text: "اتصال",
-    });
-  }
-  if (whatsappDigits) {
-    links.push({
-      key: "whatsapp",
-      href: `https://wa.me/${whatsappDigits}`,
-      label: "واتساب",
-      text: "واتساب",
-      external: true,
-    });
-  }
-  if (instagramUrl) {
-    links.push({
-      key: "instagram",
-      href: instagramUrl,
-      label: "إنستغرام",
-      text: "إنستغرام",
-      external: true,
-    });
-  }
-  if (facebookUrl) {
-    links.push({
-      key: "facebook",
-      href: facebookUrl,
-      label: "فيسبوك",
-      text: "فيسبوك",
-      external: true,
-    });
-  }
-  if (tiktokUrl) {
-    links.push({
-      key: "tiktok",
-      href: tiktokUrl,
-      label: "تيك توك",
-      text: "تيك توك",
-      external: true,
-    });
-  }
-
-  if (links.length === 0) return null;
-
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-      {links.map((item) => (
-        <a
-          key={item.key}
-          href={item.href}
-          target={item.external ? "_blank" : undefined}
-          rel={item.external ? "noopener noreferrer" : undefined}
-          aria-label={item.label}
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition hover:scale-[1.03] min-h-[34px]",
-            inHeader
-              ? "bg-white/10 border border-white/20 text-white hover:bg-white/20"
-              : "border"
-          )}
-          style={
-            inHeader
-              ? undefined
-              : {
-                  backgroundColor: themeColors.card,
-                  borderColor: themeColors.border,
-                  color: themeColors.text,
-                }
-          }
-        >
-          {item.key === "phone" && (
-            <Phone className="w-3.5 h-3.5" style={{ color: themeColors.accent }} />
-          )}
-          {item.key === "whatsapp" && (
-            <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
-          )}
-          {item.key === "instagram" && (
-            <Instagram
-              className="w-3.5 h-3.5"
-              style={{ color: themeColors.accent }}
-            />
-          )}
-          {(item.key === "facebook" || item.key === "tiktok") && (
-            <Share2 className="w-3.5 h-3.5" style={{ color: themeColors.accent }} />
-          )}
-          <span>{item.text}</span>
-        </a>
-      ))}
-    </div>
-  );
-}
-
-export function PublicMenuClient({
-  tenant: initialTenant,
-  categories: initialCategories,
-  items: initialItems,
-  offers: initialOffers,
-  wallets: initialWallets,
-  initialNotifications = [],
-}: {
+interface PublicMenuProps {
   tenant: Tenant;
   categories: Category[];
   items: MenuItem[];
   offers: Offer[];
   wallets: Wallet[];
-  initialNotifications?: TenantNotification[];
-}) {
-  const router = useRouter();
-  const { theme, toggleTheme, toast } = useApp();
+  initialNotifications: TenantNotification[];
+}
 
-  // Live vs Offline-hydrated tenant menu state (keyed off tenant.id)
-  const [tenant, setTenant] = useState<Tenant>(initialTenant);
-  const [categories, setCategories] = useState<Category[]>(initialCategories);
-  const [items, setItems] = useState<MenuItem[]>(initialItems);
-  const [offers, setOffers] = useState<Offer[]>(initialOffers);
-  const [wallets, setWallets] = useState<Wallet[]>(initialWallets);
-  const [notifications, setNotifications] = useState<TenantNotification[]>(
-    initialNotifications
-  );
+interface RestorableOrderSnapshot {
+  cart: CartItem[];
+  orderType: "pickup" | "delivery";
+  deliveryAddress: string;
+  customerName: string;
+  customerPhone: string;
+  paymentMethod: PaymentMethod;
+  selectedWalletId: string;
+  transactionRef: string;
+  notes: string;
+}
 
-  // Sync props when Next.js refreshes server data after reconnect
-  useEffect(() => {
-    setTenant(initialTenant);
-    setCategories(initialCategories);
-    setItems(initialItems);
-    setOffers(initialOffers);
-    setWallets(initialWallets);
-    setNotifications(initialNotifications);
-  }, [
-    initialTenant,
-    initialCategories,
-    initialItems,
-    initialOffers,
-    initialWallets,
-    initialNotifications,
-  ]);
+const BADGE_STYLES: Record<ItemBadge, string> = {
+  best_seller: "bg-orange-500/90 text-white",
+  new: "bg-emerald-500/90 text-white",
+  limited_offer: "bg-amber-500/90 text-slate-950",
+  unavailable: "bg-rose-600/90 text-white",
+};
 
-  const themeColors = useMemo(
-    () => resolveTenantTheme(tenant, theme),
-    [tenant, theme]
-  );
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
-  const [search, setSearch] = useState("");
-  const [badgeFilter, setBadgeFilter] = useState<MenuBadge | "all">("all");
-  const [activeCategoryId, setActiveCategoryId] = useState<string>(
-    initialCategories[0]?.id || ""
-  );
-  const [viewMode, setViewMode] = useState<OfflineViewMode>("cards");
+function upsertHeadLink(
+  rel: string,
+  href: string,
+  extraAttrs?: Record<string, string>
+) {
+  if (typeof document === "undefined") return;
+  const selector = extraAttrs?.sizes
+    ? `link[rel='${rel}'][sizes='${extraAttrs.sizes}']`
+    : `link[rel='${rel}']`;
+  let link = document.querySelector<HTMLLinkElement>(selector);
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = rel;
+    document.head.appendChild(link);
+  }
+  link.href = href;
+  if (extraAttrs) {
+    for (const [k, v] of Object.entries(extraAttrs)) {
+      link.setAttribute(k, v);
+    }
+  }
+}
 
-  // Pre-paint splash gate: hidden immediately via HTML data attr if already seen or reduced-motion
-  const [splashDismissed, setSplashDismissed] = useState(false);
+export function PublicMenuClient({
+  tenant,
+  categories,
+  items,
+  offers,
+  wallets,
+  initialNotifications,
+}: PublicMenuProps) {
+  const { theme, toggleTheme } = useApp();
+
+  // Offline-capable hydrated data states (silent background caching — zero intrusive banners)
+  const [liveTenant, setLiveTenant] = useState<Tenant>(tenant);
+  const [liveCategories, setLiveCategories] = useState<Category[]>(categories);
+  const [liveItems, setLiveItems] = useState<MenuItem[]>(items);
+  const [liveOffers, setLiveOffers] = useState<Offer[]>(offers);
+  const [liveWallets, setLiveWallets] = useState<Wallet[]>(wallets);
+  const [notifications, setNotifications] =
+    useState<TenantNotification[]>(initialNotifications);
   const [isOffline, setIsOffline] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
-  const [usingOfflineCopy, setUsingOfflineCopy] = useState(false);
-  const [syncingOffline, setSyncingOffline] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState(false);
 
-  // Featured carousel auto-scroll pause state
-  const featuredStripRef = useRef<HTMLDivElement | null>(null);
-  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [featuredPaused, setFeaturedPaused] = useState(false);
+  // Welcome splash screen (once per session per tenant)
+  const [showSplash, setShowSplash] = useState<boolean>(true);
 
-  // Notifications & per-tenant Web Push state
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(initialNotifications.length);
-  const [pushSupported, setPushSupported] = useState(false);
-  const [pushSubscribed, setPushSubscribed] = useState(false);
-  const [subscribingPush, setSubscribingPush] = useState(false);
-
-  const [storyOpen, setStoryOpen] = useState(false);
+  // Browsing states
+  const [viewMode, setViewMode] = useState<MenuViewMode>("cards");
+  const [activeCategory, setActiveCategory] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
-  const [cart, setCart] = useState<CartLine[]>([]);
+  const [storyOpen, setStoryOpen] = useState(false);
+
+  // Notifications Portal state
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifButtonRef = useRef<HTMLButtonElement | null>(null);
+  const notifPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [notifAnchor, setNotifAnchor] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({ top: 68, left: 16, width: 320, maxHeight: 420 });
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
+  const [mounted, setMounted] = useState(false);
+
+  // Cart & Checkout states
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [cartHydrated, setCartHydrated] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const [invoiceStep, setInvoiceStep] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  // Checkout state (ALL customer/payment fields optional except delivery address when delivery)
+  const [checkoutStep, setCheckoutStep] = useState<"cart" | "details">("cart");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [orderType, setOrderType] = useState<"delivery" | "pickup">(
-    initialTenant.has_delivery ? "delivery" : "pickup"
+  const [orderType, setOrderType] = useState<"pickup" | "delivery">(
+    tenant.has_delivery ? "delivery" : "pickup"
   );
   const [deliveryAddress, setDeliveryAddress] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "wallet">("cash");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    wallets.length > 0 ? "wallet" : "cash_on_delivery"
+  );
   const [selectedWalletId, setSelectedWalletId] = useState<string>(
-    initialWallets[0]?.id || ""
+    wallets[0]?.id ?? ""
   );
   const [transactionRef, setTransactionRef] = useState("");
-  const [orderNotes, setOrderNotes] = useState("");
+  const [notes, setNotes] = useState("");
+  const [copiedAccount, setCopiedAccount] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
 
-  // Optional local-only transfer proof image (NEVER uploaded to Supabase/API)
+  // Local-only payment proof image (never uploaded to server; WhatsApp only)
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
   const proofInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [submittingOrder, setSubmittingOrder] = useState(false);
-  const [completedOrder, setCompletedOrder] =
-    useState<CompletedOrderSummary | null>(null);
-  const [restorableOrder, setRestorableOrder] = useState<StoredLastOrder | null>(
+  // Post-share confirmation & thank-you modal state
+  const [postShareOpen, setPostShareOpen] = useState(false);
+  const [postShareSession, setPostShareSession] =
+    useState<PostShareSession | null>(null);
+  const [restorableOrder, setRestorableOrder] =
+    useState<RestorableOrderSnapshot | null>(null);
+
+  // Featured carousel auto-scroll & gesture tracking
+  const featuredStripRef = useRef<HTMLDivElement | null>(null);
+  const [featuredPaused, setFeaturedPaused] = useState(false);
+  const featuredResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
+  const pointerGestureRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    movedHorizontally: boolean;
+  }>({ active: false, startX: 0, startY: 0, movedHorizontally: false });
 
-  // Clean up object URL on unmount / change
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  // Resolve tenant brand palette dynamically with WCAG contrast guarantee
+  const palette = useMemo(
+    () => resolveTenantTheme(liveTenant, theme),
+    [liveTenant, theme]
+  );
+
+  // Deterministic cache-busting token tied to tenant logo/colors/name/updated_at
+  const assetVersion = useMemo(
+    () =>
+      computeTenantAssetVersion({
+        id: liveTenant.id,
+        logo_url: liveTenant.logo_url,
+        primary_color: liveTenant.primary_color,
+        accent_color: liveTenant.accent_color,
+        background_color: liveTenant.background_color ?? null,
+        name_ar: liveTenant.name_ar,
+        name_en: liveTenant.name_en,
+        updated_at: liveTenant.updated_at,
+      }),
+    [
+      liveTenant.id,
+      liveTenant.logo_url,
+      liveTenant.primary_color,
+      liveTenant.accent_color,
+      liveTenant.background_color,
+      liveTenant.name_ar,
+      liveTenant.name_en,
+      liveTenant.updated_at,
+    ]
+  );
+
+  // Sync dynamic <head> manifest + icons (favicon 64, 192, apple-touch-icon 180) with cache-busting ?v=
+  useEffect(() => {
+    if (typeof document === "undefined" || !liveTenant.is_active) return;
+
+    const manifestHref = buildTenantManifestUrl(liveTenant.slug, assetVersion);
+    upsertHeadLink("manifest", manifestHref);
+    upsertHeadLink(
+      "icon",
+      buildTenantIconUrl(liveTenant.slug, 64, assetVersion, "favicon"),
+      { sizes: "64x64", type: "image/png" }
+    );
+    upsertHeadLink(
+      "icon",
+      buildTenantIconUrl(liveTenant.slug, 192, assetVersion, "any"),
+      { sizes: "192x192", type: "image/png" }
+    );
+    upsertHeadLink(
+      "apple-touch-icon",
+      buildTenantIconUrl(liveTenant.slug, 180, assetVersion, "apple"),
+      { sizes: "180x180" }
+    );
+
+    let metaTheme = document.querySelector<HTMLMetaElement>(
+      "meta[name='theme-color']"
+    );
+    if (!metaTheme) {
+      metaTheme = document.createElement("meta");
+      metaTheme.name = "theme-color";
+      document.head.appendChild(metaTheme);
+    }
+    metaTheme.content = palette.primary;
+  }, [liveTenant.slug, liveTenant.is_active, assetVersion, palette.primary]);
+
+  // Welcome Splash once per session per tenant
+  useEffect(() => {
+    const key = `menuz_splash_seen_${tenant.id}`;
+    try {
+      const alreadySeen =
+        document.documentElement.dataset.menuzSplashSkip === "1" ||
+        sessionStorage.getItem(key) === "1";
+      if (alreadySeen) {
+        setShowSplash(false);
+        return;
+      }
+      sessionStorage.setItem(key, "1");
+    } catch {
+      // Private mode
+    }
+    const timer = setTimeout(() => {
+      setShowSplash(false);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [tenant.id]);
+
+  // Offline/Online listeners + IndexedDB snapshot + Pending Analytics/Feedback queue flush
+  useEffect(() => {
+    setIsOffline(!navigator.onLine);
+
+    if (navigator.onLine) {
+      void flushPendingAnalyticsEvents();
+      void flushPendingMenuFeedback();
+    }
+
+    const handleOnline = () => {
+      setIsOffline(false);
+      void flushPendingAnalyticsEvents();
+      void flushPendingMenuFeedback();
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    if (navigator.onLine && items.length > 0) {
+      saveOfflineMenuSnapshot({
+        tenantId: tenant.id,
+        slug: tenant.slug,
+        updatedAt: Date.now(),
+        tenant,
+        categories,
+        items,
+        offers,
+        wallets,
+        notifications: initialNotifications,
+      }).catch(() => {});
+
+      prewarmTenantImageCache(tenant.id, [
+        tenant.logo_url,
+        tenant.cover_url,
+        ...items.slice(0, 24).map((i) => i.image_url),
+      ]).catch(() => {});
+    } else if (!navigator.onLine && items.length === 0) {
+      loadOfflineMenuSnapshot(tenant.id)
+        .then((snap) => {
+          if (snap) {
+            setLiveTenant(snap.tenant);
+            setLiveCategories(snap.categories);
+            setLiveItems(snap.items);
+            setLiveOffers(snap.offers);
+            setLiveWallets(snap.wallets);
+            setNotifications(snap.notifications);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [tenant, categories, items, offers, wallets, initialNotifications]);
+
+  // Hydrate Cart from IndexedDB / localStorage
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const idbCart = await loadOfflineCart(tenant.id);
+      if (!cancelled && idbCart.length > 0) {
+        setCart(idbCart);
+        setCartHydrated(true);
+        return;
+      }
+      try {
+        const raw = localStorage.getItem(`menuz_cart_${tenant.id}`);
+        if (!cancelled && raw) {
+          const parsed = JSON.parse(raw) as CartItem[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setCart(
+              parsed.map((entry) => ({
+                ...entry,
+                unitPrice:
+                  typeof entry.unitPrice === "number"
+                    ? entry.unitPrice
+                    : Number(entry.item.price),
+                cartLineId:
+                  entry.cartLineId ||
+                  buildCartLineId(entry.item.id, null, []),
+              }))
+            );
+          }
+        }
+      } catch {
+        // Ignore
+      }
+      if (!cancelled) setCartHydrated(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tenant.id]);
+
+  // Persist Cart to IndexedDB + localStorage
+  useEffect(() => {
+    if (!cartHydrated) return;
+    saveOfflineCart(tenant.id, cart).catch(() => {});
+    try {
+      if (cart.length === 0) {
+        localStorage.removeItem(`menuz_cart_${tenant.id}`);
+      } else {
+        localStorage.setItem(`menuz_cart_${tenant.id}`, JSON.stringify(cart));
+      }
+    } catch {
+      // Ignore quota
+    }
+  }, [cart, cartHydrated, tenant.id]);
+
+  // Record Menu Scan once per session (offline-queued & deduplicated via eventId)
+  useEffect(() => {
+    if (!liveTenant.is_active) return;
+    const key = `menuz_scanned_${tenant.id}`;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      const scanEventId = generateClientUuid();
+      sessionStorage.setItem(key, scanEventId);
+      const isPwa =
+        window.matchMedia("(display-mode: standalone)").matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone ===
+          true;
+      void sendOrQueueAnalyticsEvent({
+        eventId: scanEventId,
+        tenantId: tenant.id,
+        eventType: "menu_scan",
+        metadata: { source: isPwa ? "pwa" : "web" },
+      });
+    } catch {
+      // Ignore private mode
+    }
+  }, [tenant.id, liveTenant.is_active]);
+
+  // Cleanup local proof object URL
   useEffect(() => {
     return () => {
       if (proofPreviewUrl) {
@@ -432,457 +491,404 @@ export function PublicMenuClient({
     };
   }, [proofPreviewUrl]);
 
-  const activeOffers = useMemo(
-    () => offers.filter((o) => isOfferCurrentlyActive(o)),
-    [offers]
-  );
-
-  // 1. Dynamic PWA manifest link sync for current tenant
+  // Check tenant-scoped Web Push subscription status
   useEffect(() => {
-    const manifestHref = `/api/manifest/${encodeURIComponent(tenant.slug)}`;
-    let link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
-    if (!link) {
-      link = document.createElement("link");
-      link.rel = "manifest";
-      document.head.appendChild(link);
-    }
-    link.href = manifestHref;
-  }, [tenant.slug]);
-
-  // 2. Offline-first IndexedDB hydration & sync + per-tenant Push status check
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const offlineNow = !window.navigator.onLine;
-    setIsOffline(offlineNow);
-
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReducedMotion(mq.matches);
-    const onMq = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
-    mq.addEventListener?.("change", onMq);
-
-    // Sync offline snapshot: save fresh server data when online, or hydrate from IDB when offline
-    if (tenant.is_active) {
-      if (!offlineNow && (initialItems.length > 0 || initialCategories.length > 0)) {
-        const now = Date.now();
-        setLastSyncedAt(now);
-        setUsingOfflineCopy(false);
-        saveTenantMenuSnapshot({
-          tenantId: tenant.id,
-          slug: tenant.slug,
-          updatedAt: now,
-          tenant: initialTenant,
-          categories: initialCategories,
-          items: initialItems,
-          offers: initialOffers,
-          wallets: initialWallets,
-          notifications: initialNotifications,
-        }).catch(() => {});
-
-        const imageUrls = [
-          initialTenant.logo_url,
-          initialTenant.cover_url,
-          ...initialItems.map((i) => i.image_url),
-          ...initialWallets.map((w) => w.logo_url),
-        ];
-        prewarmTenantImageCache(tenant.slug, imageUrls).catch(() => {});
-      } else {
-        loadTenantMenuSnapshot(tenant.id)
-          .then((snap) => {
-            if (!snap) return;
-            setLastSyncedAt(snap.updatedAt);
-            if (offlineNow || initialItems.length === 0) {
-              setTenant(snap.tenant);
-              setCategories(snap.categories);
-              setItems(snap.items);
-              setOffers(snap.offers);
-              setWallets(snap.wallets);
-              setNotifications(snap.notifications);
-              setUsingOfflineCopy(true);
-            }
-          })
-          .catch(() => {});
-      }
-    }
-
-    const goOffline = () => {
-      setIsOffline(true);
-      setUsingOfflineCopy(true);
-    };
-    const goOnline = () => {
-      setIsOffline(false);
-      setUsingOfflineCopy(false);
-      setSyncingOffline(true);
-      router.refresh();
-      setTimeout(() => setSyncingOffline(false), 1200);
-      toast("عاد الاتصال بالإنترنت — جاري مزامنة المنيو دون تغيير سلتك", "info");
-    };
-    window.addEventListener("offline", goOffline);
-    window.addEventListener("online", goOnline);
-
-    // Check per-tenant push subscription status (never assumes global browser subscription == this tenant)
     if (
-      "Notification" in window &&
-      "serviceWorker" in navigator &&
-      "PushManager" in window
+      typeof window === "undefined" ||
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window)
     ) {
-      setPushSupported(true);
-      navigator.serviceWorker.ready
-        .then(async (reg) => {
-          const sub = await reg.pushManager.getSubscription();
-          if (!sub?.endpoint) {
-            setPushSubscribed(false);
-            return;
-          }
+      return;
+    }
+    let cancelled = false;
+    navigator.serviceWorker.ready
+      .then((reg) => reg.pushManager.getSubscription())
+      .then(async (sub) => {
+        if (!sub || cancelled) {
+          if (!cancelled) setPushSubscribed(false);
+          return;
+        }
+        try {
           const res = await fetch(
             `/api/push/subscribe?tenantId=${encodeURIComponent(
               tenant.id
             )}&endpoint=${encodeURIComponent(sub.endpoint)}`
           );
-          if (res.ok) {
-            const data = await res.json().catch(() => null);
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!cancelled) {
             setPushSubscribed(Boolean(data?.subscribed));
-          } else {
-            setPushSubscribed(false);
           }
-        })
-        .catch(() => setPushSubscribed(false));
-    }
-
-    return () => {
-      window.removeEventListener("offline", goOffline);
-      window.removeEventListener("online", goOnline);
-      mq.removeEventListener?.("change", onMq);
-    };
-  }, [
-    tenant.id,
-    tenant.slug,
-    tenant.is_active,
-    initialTenant,
-    initialCategories,
-    initialItems,
-    initialOffers,
-    initialWallets,
-    initialNotifications,
-    router,
-    toast,
-  ]);
-
-  // 3. Pre-paint splash dismissal timer (marks once-per-session per tenant.id)
-  const dismissSplash = useCallback(() => {
-    setSplashDismissed(true);
-    try {
-      sessionStorage.setItem(`menuz-splash-v5-${tenant.id}`, "1");
-      document.documentElement.dataset.menuzSplashSkip = "1";
-    } catch {
-      // ignore
-    }
-  }, [tenant.id]);
-
-  useEffect(() => {
-    if (!tenant.is_active) {
-      setSplashDismissed(true);
-      return;
-    }
-    const key = `menuz-splash-v5-${tenant.id}`;
-    try {
-      if (
-        document.documentElement.dataset.menuzSplashSkip === "1" ||
-        sessionStorage.getItem(key) ||
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ) {
-        setSplashDismissed(true);
-        return;
-      }
-    } catch {
-      // ignore
-    }
-
-    const timer = setTimeout(() => {
-      dismissSplash();
-    }, 2400);
-    return () => clearTimeout(timer);
-  }, [tenant.id, tenant.is_active, dismissSplash]);
-
-  // 4. Load & persist ViewMode PER TENANT (tenant.id)
-  useEffect(() => {
-    const saved = loadTenantViewMode(tenant.id);
-    if (saved) {
-      setViewMode(saved);
-    }
-  }, [tenant.id]);
-
-  const changeViewMode = (mode: OfflineViewMode) => {
-    setViewMode(mode);
-    saveTenantViewMode(tenant.id, mode).catch(() => {});
-  };
-
-  // 5. Record 1 menu_scan per browser session (when online)
-  useEffect(() => {
-    if (!tenant.is_active || isOffline) return;
-    try {
-      const key = `menuz-scanned-${tenant.id}`;
-      if (sessionStorage.getItem(key)) return;
-      sessionStorage.setItem(key, "1");
-    } catch {
-      // ignore
-    }
-
-    fetch("/api/analytics/event", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tenantId: tenant.id,
-        eventType: "menu_scan",
-      }),
-    }).catch(() => {});
-  }, [tenant.id, tenant.is_active, isOffline]);
-
-  // 6. Subscribe to Supabase Realtime strictly isolated by tenant_id
-  useEffect(() => {
-    if (!tenant.is_active) return;
-    const supabase = createClient();
-    const channel = supabase
-      .channel(`notifications-${tenant.id}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "notifications",
-          filter: `tenant_id=eq.${tenant.id}`,
-        },
-        (payload) => {
-          const incoming = payload.new as TenantNotification;
-          if (incoming.tenant_id !== tenant.id) return;
-          if (new Date(incoming.expires_at).getTime() <= Date.now()) return;
-          if (
-            incoming.scheduled_for &&
-            new Date(incoming.scheduled_for).getTime() > Date.now()
-          ) {
-            return;
-          }
-          setNotifications((prev) => [incoming, ...prev]);
-          setUnreadCount((c) => c + 1);
-          toast(`🔔 ${incoming.title}: ${incoming.body}`, "info");
-        }
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "DELETE",
-          schema: "public",
-          table: "notifications",
-          filter: `tenant_id=eq.${tenant.id}`,
-        },
-        (payload) => {
-          const deletedId = (payload.old as { id?: string })?.id;
-          if (deletedId) {
-            setNotifications((prev) => prev.filter((n) => n.id !== deletedId));
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [tenant.id, tenant.is_active, toast]);
-
-  // 7. Load & persist cart per tenant.id (IndexedDB + localStorage fallback)
-  useEffect(() => {
-    let active = true;
-    loadTenantCartSnapshot(tenant.id)
-      .then((snap) => {
-        if (!active) return;
-        if (snap && Array.isArray(snap.lines)) {
-          const restored: CartLine[] = [];
-          for (const row of snap.lines) {
-            const found =
-              items.find((i) => i.id === row.itemId && i.is_available) ||
-              (row.item && row.item.is_available ? row.item : undefined);
-            if (found && row.quantity > 0) {
-              restored.push({ item: found, quantity: row.quantity });
-            }
-          }
-          setCart(restored);
-        }
-        if (
-          snap?.restorableSavedAt &&
-          Date.now() - snap.restorableSavedAt < LAST_ORDER_TTL_MS &&
-          Array.isArray(snap.restorableLines) &&
-          snap.restorableLines.length > 0
-        ) {
-          setRestorableOrder({
-            savedAt: snap.restorableSavedAt,
-            lines: snap.restorableLines.map((l) => ({
-              id: l.itemId,
-              quantity: l.quantity,
-            })),
-          });
+        } catch {
+          // Offline — preserve current indicator
         }
       })
-      .finally(() => {
-        if (active) setCartHydrated(true);
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tenant.id]);
+
+  // Position & dismiss Notifications Portal cleanly inside viewport + safe areas
+  const updateNotifPosition = useCallback(() => {
+    if (typeof window === "undefined" || !notifButtonRef.current) return;
+    const rect = notifButtonRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const desiredWidth = Math.min(340, vw - margin * 2);
+
+    // Anchor near button left edge while staying strictly within [margin, vw - desiredWidth - margin]
+    const clampedLeft = Math.max(
+      margin,
+      Math.min(rect.left, vw - desiredWidth - margin)
+    );
+    const top = Math.min(rect.bottom + 8, vh - 180);
+    const maxHeight = Math.max(200, Math.min(440, vh - top - margin - 8));
+
+    setNotifAnchor({
+      top,
+      left: clampedLeft,
+      width: desiredWidth,
+      maxHeight,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    updateNotifPosition();
+
+    const onResizeOrScroll = () => updateNotifPosition();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNotifOpen(false);
+    };
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (notifPopoverRef.current?.contains(target)) return;
+      if (notifButtonRef.current?.contains(target)) return;
+      setNotifOpen(false);
+    };
+
+    window.addEventListener("resize", onResizeOrScroll);
+    window.addEventListener("scroll", onResizeOrScroll, true);
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown, { passive: true });
+
+    return () => {
+      window.removeEventListener("resize", onResizeOrScroll);
+      window.removeEventListener("scroll", onResizeOrScroll, true);
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+    };
+  }, [notifOpen, updateNotifPosition]);
+
+  async function handleToggleWebPush() {
+    if (
+      typeof window === "undefined" ||
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window) ||
+      !("Notification" in window)
+    ) {
+      setPushStatusMsg("متصفحك الحالي لا يدعم إشعارات الدفع (Web Push).");
+      return;
+    }
+
+    setPushBusy(true);
+    setPushStatusMsg(null);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+
+      if (existing && pushSubscribed) {
+        const unsubRes = await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: tenant.id,
+            endpoint: existing.endpoint,
+          }),
+        });
+        const unsubJson = await unsubRes.json().catch(() => null);
+        if (unsubJson?.remainingTenantsCount === 0) {
+          await existing.unsubscribe().catch(() => {});
+        }
+        setPushSubscribed(false);
+        setPushStatusMsg("تم إيقاف إشعارات العروض لهذا المنيو.");
+        return;
+      }
+
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushStatusMsg("يرجى السماح بالإشعارات من إعدادات المتصفح.");
+        return;
+      }
+
+      const vapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      if (!vapidKey) {
+        setPushStatusMsg(
+          "الإشعارات داخل المنيو مفعّلة تلقائياً (دفع الخلفية قيد الإعداد)."
+        );
+        return;
+      }
+
+      const sub =
+        existing ??
+        (await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey:
+            urlBase64ToUint8Array(vapidKey) as unknown as BufferSource,
+        }));
+
+      const res = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: tenant.id,
+          subscription: sub.toJSON(),
+        }),
       });
 
-    return () => {
-      active = false;
-    };
-  }, [tenant.id, items]);
+      if (res.ok) {
+        setPushSubscribed(true);
+        setPushStatusMsg("تم تفعيل إشعارات العروض الفورية بنجاح!");
+      } else {
+        setPushStatusMsg("تعذر تفعيل الإشعارات حالياً، حاول لاحقاً.");
+      }
+    } catch {
+      setPushStatusMsg("تعذر تفعيل الإشعارات حالياً.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
-  useEffect(() => {
-    if (!cartHydrated) return;
-    saveTenantCartSnapshot({
-      tenantId: tenant.id,
-      slug: tenant.slug,
-      updatedAt: Date.now(),
-      lines: cart.map((c) => ({
-        itemId: c.item.id,
-        quantity: c.quantity,
-        item: c.item,
-      })),
-      restorableLines: restorableOrder?.lines.map((l) => ({
-        itemId: l.id,
-        quantity: l.quantity,
-      })),
-      restorableSavedAt: restorableOrder?.savedAt,
-    }).catch(() => {});
-  }, [cart, restorableOrder, cartHydrated, tenant.id, tenant.slug]);
+  // Active scheduled offers
+  const activeOffers = useMemo(() => {
+    const now = Date.now();
+    return liveOffers.filter((o) => {
+      if (!o.is_active) return false;
+      if (o.starts_at && new Date(o.starts_at).getTime() > now) return false;
+      if (o.ends_at && new Date(o.ends_at).getTime() < now) return false;
+      return true;
+    });
+  }, [liveOffers]);
 
-  const featuredItems = useMemo(
-    () => items.filter((i) => i.is_featured && i.is_available),
-    [items]
+  // Sorted categories
+  const sortedCategories = useMemo(
+    () =>
+      [...liveCategories].sort(
+        (a, b) =>
+          (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+          (a.created_at || "").localeCompare(b.created_at || "")
+      ),
+    [liveCategories]
   );
 
-  // 8. Smooth, slightly faster featured carousel with instant pause & reliable auto-resume
-  const pauseFeaturedCarousel = useCallback(() => {
-    if (resumeTimerRef.current) {
-      clearTimeout(resumeTimerRef.current);
-      resumeTimerRef.current = null;
-    }
-    setFeaturedPaused(true);
-  }, []);
+  // Sorted items (within categories)
+  const sortedItems = useMemo(
+    () =>
+      [...liveItems].sort(
+        (a, b) =>
+          (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+          (a.created_at || "").localeCompare(b.created_at || "")
+      ),
+    [liveItems]
+  );
 
-  const resumeFeaturedCarousel = useCallback((delayMs = 450) => {
-    if (resumeTimerRef.current) {
-      clearTimeout(resumeTimerRef.current);
+  // Featured items sorted independently by featured_sort_order
+  const featuredItems = useMemo(
+    () =>
+      sortedItems
+        .filter((i) => i.is_featured && isItemEffectivelyAvailable(i))
+        .sort(
+          (a, b) =>
+            (a.featured_sort_order ?? a.sort_order ?? 0) -
+              (b.featured_sort_order ?? b.sort_order ?? 0) ||
+            (a.sort_order ?? 0) - (b.sort_order ?? 0)
+        ),
+    [sortedItems]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortedItems.filter((item) => {
+      const matchCat =
+        activeCategory === "all" || item.category_id === activeCategory;
+      if (!matchCat) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.ingredients ?? "").toLowerCase().includes(q) ||
+        (item.description ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [sortedItems, activeCategory, searchQuery]);
+
+  // Featured Carousel Auto-Scroll:
+  // - Respects prefers-reduced-motion
+  // - Never blocks vertical page scrolling
+  // - Reaches the VERY LAST item completely in RTL & LTR before wrapping back to 0
+  const pauseFeaturedBriefly = useCallback((resumeAfterMs?: number) => {
+    setFeaturedPaused(true);
+    if (featuredResumeTimerRef.current) {
+      clearTimeout(featuredResumeTimerRef.current);
+      featuredResumeTimerRef.current = null;
     }
-    resumeTimerRef.current = setTimeout(() => {
-      setFeaturedPaused(false);
-    }, delayMs);
+    if (resumeAfterMs && resumeAfterMs > 0) {
+      featuredResumeTimerRef.current = setTimeout(() => {
+        setFeaturedPaused(false);
+      }, resumeAfterMs);
+    }
   }, []);
 
   useEffect(() => {
     return () => {
-      if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+      if (featuredResumeTimerRef.current) {
+        clearTimeout(featuredResumeTimerRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
-    if (reducedMotion || featuredPaused || featuredItems.length < 2) return;
-    const el = featuredStripRef.current;
-    if (!el) return;
+    if (featuredItems.length <= 1 || featuredPaused) return;
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
 
-    const timer = setInterval(() => {
+    const interval = setInterval(() => {
       const node = featuredStripRef.current;
       if (!node) return;
       const maxScroll = node.scrollWidth - node.clientWidth;
-      if (maxScroll <= 10) return;
+      if (maxScroll <= 6) return;
 
-      const step = 200;
       const currentAbs = Math.abs(node.scrollLeft);
-      if (currentAbs + step >= maxScroll - 8) {
+      // Only loop back to start AFTER we have already reached the end!
+      if (currentAbs >= maxScroll - 4) {
         node.scrollTo({ left: 0, behavior: "smooth" });
-      } else {
-        const dir = getComputedStyle(node).direction === "rtl" ? -1 : 1;
-        node.scrollBy({ left: dir * step, behavior: "smooth" });
+        return;
       }
-    }, 2000);
 
-    return () => clearInterval(timer);
-  }, [reducedMotion, featuredPaused, featuredItems.length]);
+      const firstCard = node.firstElementChild as HTMLElement | null;
+      const cardStep = firstCard
+        ? Math.max(170, firstCard.offsetWidth + 12)
+        : 210;
+      const nextAbs = Math.min(maxScroll, currentAbs + cardStep);
+      const isRtl = getComputedStyle(node).direction === "rtl";
+      const targetLeft = isRtl ? -nextAbs : nextAbs;
+      node.scrollTo({ left: targetLeft, behavior: "smooth" });
+    }, 3400);
 
-  const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      const matchSearch =
-        !q ||
-        item.name.toLowerCase().includes(q) ||
-        (item.ingredients || "").toLowerCase().includes(q) ||
-        (item.description || "").toLowerCase().includes(q);
-      const matchBadge =
-        badgeFilter === "all" || item.badges.includes(badgeFilter);
-      return matchSearch && matchBadge;
-    });
-  }, [items, search, badgeFilter]);
+    return () => clearInterval(interval);
+  }, [featuredItems.length, featuredPaused]);
 
-  const cartCount = useMemo(
-    () => cart.reduce((acc, c) => acc + c.quantity, 0),
-    [cart]
-  );
-
-  const cartTotal = useMemo(
-    () => cart.reduce((acc, c) => acc + Number(c.item.price) * c.quantity, 0),
-    [cart]
-  );
-
-  const getQty = (id: string) =>
-    cart.find((c) => c.item.id === id)?.quantity || 0;
-
-  const addToCart = useCallback(
-    (item: MenuItem) => {
-      if (!item.is_available || item.badges.includes("unavailable")) return;
+  // Cart Helpers (supporting multi-size & modifier combinations via cartLineId)
+  const addConfiguredToCart = useCallback(
+    (payload: {
+      item: MenuItem;
+      quantity: number;
+      unitPrice: number;
+      cartLineId: string;
+      selectedVariant: MenuItemVariant | null;
+      selectedModifiers: SelectedModifierSummary[];
+    }) => {
+      if (!isItemEffectivelyAvailable(payload.item)) return;
       setCart((prev) => {
-        const existing = prev.find((c) => c.item.id === item.id);
-        if (existing) {
-          return prev.map((c) =>
-            c.item.id === item.id ? { ...c, quantity: c.quantity + 1 } : c
-          );
+        const idx = prev.findIndex((c) => c.cartLineId === payload.cartLineId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = {
+            ...next[idx],
+            quantity: next[idx].quantity + payload.quantity,
+            unitPrice: payload.unitPrice,
+          };
+          return next;
         }
-        return [...prev, { item, quantity: 1 }];
+        return [
+          ...prev,
+          {
+            cartLineId: payload.cartLineId,
+            item: payload.item,
+            quantity: payload.quantity,
+            unitPrice: payload.unitPrice,
+            selectedVariant: payload.selectedVariant,
+            selectedModifiers: payload.selectedModifiers,
+          },
+        ];
       });
-      toast(`تمت إضافة «${item.name}» للسلة`, "success");
     },
-    [toast]
+    []
   );
 
-  const updateQty = useCallback((itemId: string, delta: number) => {
+  const quickAddPlainItem = useCallback(
+    (item: MenuItem) => {
+      if (!isItemEffectivelyAvailable(item)) return;
+      const priceInfo = getItemPriceDisplayInfo(item);
+      if (priceInfo.hasOptions) {
+        openItemDetail(item);
+        return;
+      }
+      const lineId = buildCartLineId(item.id, null, []);
+      addConfiguredToCart({
+        item,
+        quantity: 1,
+        unitPrice: Number(item.price),
+        cartLineId: lineId,
+        selectedVariant: null,
+        selectedModifiers: [],
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [addConfiguredToCart]
+  );
+
+  const updateCartLineQty = useCallback((cartLineId: string, delta: number) => {
     setCart((prev) =>
       prev
         .map((c) =>
-          c.item.id === itemId ? { ...c, quantity: c.quantity + delta } : c
+          c.cartLineId === cartLineId
+            ? { ...c, quantity: c.quantity + delta }
+            : c
         )
         .filter((c) => c.quantity > 0)
     );
   }, []);
 
-  const clearCart = useCallback(() => {
-    setCart([]);
-    toast("تم إفراغ السلة", "info");
-  }, [toast]);
+  const getItemTotalQty = useCallback(
+    (itemId: string) =>
+      cart
+        .filter((c) => c.item.id === itemId)
+        .reduce((acc, c) => acc + c.quantity, 0),
+    [cart]
+  );
 
-  const restoreLastOrder = useCallback(() => {
-    if (!restorableOrder) return;
-    const restored: CartLine[] = [];
-    for (const row of restorableOrder.lines) {
-      const found = items.find((i) => i.id === row.id && i.is_available);
-      if (found && row.quantity > 0) {
-        restored.push({ item: found, quantity: row.quantity });
-      }
-    }
-    if (restored.length === 0) {
-      toast("أصناف الطلب السابق لم تعد متوفرة", "error");
-      return;
-    }
-    setCart(restored);
-    setCompletedOrder(null);
-    setInvoiceStep(false);
-    setCartOpen(true);
-    toast("تمت استعادة أصناف طلبك السابق", "success");
-  }, [restorableOrder, items, toast]);
+  const getPlainCartLine = useCallback(
+    (itemId: string) => {
+      const plainId = buildCartLineId(itemId, null, []);
+      return cart.find((c) => c.cartLineId === plainId) ?? null;
+    },
+    [cart]
+  );
 
-  const openItemDetail = (item: MenuItem) => {
+  const cartTotal = useMemo(
+    () =>
+      Math.round(
+        cart.reduce((sum, c) => sum + Number(c.unitPrice) * c.quantity, 0) * 100
+      ) / 100,
+    [cart]
+  );
+
+  const cartCount = useMemo(
+    () => cart.reduce((sum, c) => sum + c.quantity, 0),
+    [cart]
+  );
+
+  function openItemDetail(item: MenuItem) {
     setSelectedItem(item);
     if (!isOffline) {
       fetch("/api/analytics/event", {
@@ -895,135 +901,17 @@ export function PublicMenuClient({
         }),
       }).catch(() => {});
     }
-  };
+  }
 
-  const copyText = async (text: string, id: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      toast(`تم نسخ ${label}`, "success");
-      setTimeout(() => setCopiedId(null), 2000);
-    } catch {
-      toast("تعذر النسخ التلقائي", "error");
-    }
-  };
-
-  const scrollToCategory = (catId: string) => {
-    setActiveCategoryId(catId);
-    const el = document.getElementById(`cat-${catId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  };
-
-  const selectedWallet =
-    wallets.find((w) => w.id === selectedWalletId) || wallets[0];
-
-  const handleToggleWebPush = async () => {
-    if (!pushSupported || subscribingPush) return;
-    if (isOffline) {
-      toast("يتطلب تفعيل أو إلغاء إشعارات الدفع اتصالاً بالإنترنت", "info");
-      return;
-    }
-    setSubscribingPush(true);
-    try {
-      const reg = await navigator.serviceWorker.ready;
-
-      if (pushSubscribed) {
-        const sub = await reg.pushManager.getSubscription();
-        if (sub) {
-          const delRes = await fetch("/api/push/subscribe", {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              tenantId: tenant.id,
-              endpoint: sub.endpoint,
-            }),
-          });
-          const delJson = await delRes.json().catch(() => null);
-          // Only unsubscribe the browser endpoint when NO other tenant still relies on it
-          if (delRes.ok && delJson?.remainingTenantsCount === 0) {
-            await sub.unsubscribe();
-          }
-        }
-        setPushSubscribed(false);
-        toast(`تم إلغاء الاشتراك في إشعارات ${tenant.name_ar}`, "info");
-        return;
-      }
-
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        toast("لم يتم منح صلاحية الإشعارات من المتصفح", "info");
-        return;
-      }
-
-      const vapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-      if (!vapidKey) {
-        toast(
-          "تم تفعيل تنبيهات الإشعارات داخل المنيو (مفتاح Web Push الخارجي غير مضاف بعد)",
-          "info"
-        );
-        return;
-      }
-
-      const urlBase64ToUint8Array = (base64String: string) => {
-        const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-        const base64 = (base64String + padding)
-          .replace(/-/g, "+")
-          .replace(/_/g, "/");
-        const rawData = window.atob(base64);
-        const outputArray = new Uint8Array(rawData.length);
-        for (let i = 0; i < rawData.length; ++i) {
-          outputArray[i] = rawData.charCodeAt(i);
-        }
-        return outputArray;
-      };
-
-      // Reuse existing browser subscription if already present (preserves other tenants)
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidKey),
-        });
-      }
-
-      const json = sub.toJSON();
-      if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
-        const res = await fetch("/api/push/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId: tenant.id,
-            subscription: {
-              endpoint: json.endpoint,
-              keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
-            },
-          }),
-        });
-        if (res.ok) {
-          setPushSubscribed(true);
-          toast(`تم الاشتراك في إشعارات ${tenant.name_ar} بنجاح!`, "success");
-        } else {
-          toast("تعذر حفظ الاشتراك لإشعارات هذه الجهة", "error");
-        }
-      }
-    } catch {
-      toast("تعذر تفعيل إشعارات المتصفح على هذا الجهاز", "info");
-    } finally {
-      setSubscribingPush(false);
-    }
-  };
-
-  const handleSelectProofImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  function handleProofSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith("image/")) {
-      toast("يرجى اختيار ملف صورة صالح (JPG / PNG / WebP)", "error");
+      setOrderError("يرجى اختيار ملف صورة صالح لإشعار التحويل");
       return;
     }
-    if (file.size > MAX_PROOF_BYTES) {
-      toast("حجم صورة الإثبات كبير جداً (الحد الأقصى 8 ميجابايت)", "error");
+    if (file.size > 10 * 1024 * 1024) {
+      setOrderError("حجم صورة الإشعار كبير جداً (الحد الأقصى 10MB)");
       return;
     }
     if (proofPreviewUrl) {
@@ -1031,9 +919,10 @@ export function PublicMenuClient({
     }
     setProofFile(file);
     setProofPreviewUrl(URL.createObjectURL(file));
-  };
+    setOrderError(null);
+  }
 
-  const clearProofImage = () => {
+  function clearProofFile() {
     if (proofPreviewUrl) {
       URL.revokeObjectURL(proofPreviewUrl);
     }
@@ -1042,522 +931,546 @@ export function PublicMenuClient({
     if (proofInputRef.current) {
       proofInputRef.current.value = "";
     }
-  };
+  }
 
-  // Validate ONLY delivery address when delivery is chosen (everything else is optional)
-  const validateCheckout = (): boolean => {
-    if (cart.length === 0) {
-      toast("السلة فارغة", "error");
-      return false;
-    }
+  function copyWalletNumber(num: string) {
+    navigator.clipboard.writeText(num);
+    setCopiedAccount(num);
+    setTimeout(() => setCopiedAccount(null), 2000);
+  }
+
+  function handleRestorePreviousOrder() {
+    if (!restorableOrder) return;
+    setCart(restorableOrder.cart);
+    setOrderType(restorableOrder.orderType);
+    setDeliveryAddress(restorableOrder.deliveryAddress);
+    setCustomerName(restorableOrder.customerName);
+    setCustomerPhone(restorableOrder.customerPhone);
+    setPaymentMethod(restorableOrder.paymentMethod);
+    setSelectedWalletId(restorableOrder.selectedWalletId);
+    setTransactionRef(restorableOrder.transactionRef);
+    setNotes(restorableOrder.notes);
+    setCheckoutStep("details");
+    setCartOpen(true);
+  }
+
+  async function handleSendOrder(channel: "whatsapp" | "sms") {
+    if (cart.length === 0) return;
+    setOrderError(null);
+
     if (orderType === "delivery" && !deliveryAddress.trim()) {
-      toast("يرجى إدخال عنوان التوصيل", "error");
-      return false;
+      setOrderError("يرجى كتابة عنوان أو موقع التوصيل أولاً");
+      return;
     }
-    if (
-      customerPhone.trim() &&
-      !/^[+0-9\s()-]{6,25}$/.test(customerPhone.trim())
-    ) {
-      toast("يرجى التأكد من صيغة رقم الجوال أو تركه فارغاً", "error");
-      return false;
-    }
-    return true;
-  };
 
-  // Pure local browser invoice generation & WhatsApp/SMS sharing (ZERO server persistence)
-  const handleSendOrder = async (channel: "whatsapp" | "sms") => {
-    if (submittingOrder) return;
-    if (!validateCheckout()) return;
+    const selectedWallet = liveWallets.find((w) => w.id === selectedWalletId);
+    const hasWhatsAppProof =
+      channel === "whatsapp" &&
+      paymentMethod === "wallet" &&
+      Boolean(proofFile);
 
-    setSubmittingOrder(true);
-    try {
-      const invoiceRef = generateLocalInvoiceRef();
-      const useProofForWhatsapp =
-        channel === "whatsapp" && paymentMethod === "wallet" && Boolean(proofFile);
-
-      const invoiceText = formatInvoiceMessage({
-        tenantName: tenant.name_ar,
-        currency: tenant.currency || "ر.ي",
-        invoiceRef,
-        createdAt: Date.now(),
-        items: cart.map((c) => ({
-          name: c.item.name,
-          quantity: c.quantity,
-          price: Number(c.item.price),
-        })),
-        total: cartTotal,
-        customerName: customerName.trim() || undefined,
-        customerPhone: customerPhone.trim() || undefined,
-        orderType,
-        deliveryAddress:
-          orderType === "delivery" ? deliveryAddress.trim() : undefined,
-        paymentMethod,
-        walletName:
-          paymentMethod === "wallet" ? selectedWallet?.name : undefined,
-        walletAccount:
-          paymentMethod === "wallet"
-            ? selectedWallet?.account_number
-            : undefined,
-        transactionRef:
-          paymentMethod === "wallet"
-            ? transactionRef.trim() || undefined
-            : undefined,
-        notes: orderNotes.trim() || undefined,
-        isOffline,
-        hasAttachedProof: useProofForWhatsapp,
-      });
-
-      const whatsappUrl = buildWhatsAppUrl(
-        tenant.whatsapp || tenant.phone,
-        invoiceText
-      );
-      const smsUrl = buildSmsUrl(tenant.phone, invoiceText);
-
-      let sharedWithWebShare = false;
-      if (
-        useProofForWhatsapp &&
-        proofFile &&
-        typeof navigator !== "undefined" &&
-        typeof navigator.canShare === "function" &&
-        typeof navigator.share === "function"
-      ) {
-        try {
-          if (navigator.canShare({ files: [proofFile] })) {
-            await navigator.share({
-              title: `فاتورة طلب — ${tenant.name_ar}`,
-              text: invoiceText,
-              files: [proofFile],
-            });
-            sharedWithWebShare = true;
-          }
-        } catch (err: unknown) {
-          if (err instanceof Error && err.name === "AbortError") {
-            // User cancelled share sheet — preserve cart & stay on checkout
-            toast("تم إلغاء المشاركة — سلتك محفوظة كما هي", "info");
-            return;
-          }
-          // Fall back smoothly to wa.me text + proof download button on modal
-        }
-      }
-
-      if (!sharedWithWebShare) {
-        const targetUrl = channel === "whatsapp" ? whatsappUrl : smsUrl;
-        if (channel === "sms") {
-          window.location.href = targetUrl;
-        } else {
-          window.open(targetUrl, "_blank", "noopener,noreferrer");
-        }
-      }
-
-      const itemsSummary = cart.map((c) => ({
+    const message = formatInvoiceMessage({
+      tenantName: liveTenant.name_ar,
+      currency: liveTenant.currency,
+      createdAt: new Date(),
+      customerName: customerName.trim() || undefined,
+      customerPhone: customerPhone.trim() || undefined,
+      items: cart.map((c) => ({
         name: c.item.name,
         quantity: c.quantity,
-        unit_price: Number(c.item.price),
-        line_total: Math.round(Number(c.item.price) * c.quantity * 100) / 100,
-      }));
+        price: Number(c.unitPrice),
+        variantName: c.selectedVariant?.name ?? null,
+        modifiersSummary: formatCartItemCustomizations({
+          selectedVariant: null,
+          selectedModifiers: c.selectedModifiers,
+        }),
+      })),
+      total: cartTotal,
+      orderType,
+      deliveryAddress:
+        orderType === "delivery" ? deliveryAddress.trim() : undefined,
+      paymentMethod,
+      walletName: selectedWallet?.name,
+      transactionRef: transactionRef.trim() || undefined,
+      hasAttachedProof: hasWhatsAppProof,
+      channel,
+      notes: notes.trim() || undefined,
+    });
 
-      const backup: StoredLastOrder = {
-        savedAt: Date.now(),
-        lines: cart.map((c) => ({ id: c.item.id, quantity: c.quantity })),
-      };
-      setRestorableOrder(backup);
+    const targetPhone =
+      (channel === "whatsapp"
+        ? liveTenant.whatsapp || liveTenant.phone
+        : liveTenant.phone || liveTenant.whatsapp) || "776951100";
 
-      const modalProofUrl =
-        useProofForWhatsapp && proofFile ? URL.createObjectURL(proofFile) : null;
+    const isIos =
+      typeof navigator !== "undefined" &&
+      /iphone|ipad|ipod/i.test(navigator.userAgent);
 
-      setCompletedOrder({
-        invoiceRef,
-        items: itemsSummary,
-        computedTotal: cartTotal,
-        currency: tenant.currency || "ر.ي",
-        invoiceText,
-        whatsappUrl,
-        smsUrl,
-        channel,
-        hasProofFile: useProofForWhatsapp,
-        proofDownloadUrl: modalProofUrl,
-        proofFileName: proofFile?.name || null,
-        sharedWithWebShare,
-      });
+    const targetUrl =
+      channel === "whatsapp"
+        ? buildWhatsAppUrl(targetPhone, message)
+        : buildSmsUrl(targetPhone, message, isIos);
 
-      setCart([]);
-      setCartOpen(false);
-      setInvoiceStep(false);
-      clearProofImage();
-    } finally {
-      setSubmittingOrder(false);
+    let sharedViaNativeFiles = false;
+
+    if (
+      hasWhatsAppProof &&
+      proofFile &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function"
+    ) {
+      try {
+        if (navigator.canShare({ files: [proofFile] })) {
+          await navigator.share({
+            title: `فاتورة طلب — ${liveTenant.name_ar}`,
+            text: message,
+            files: [proofFile],
+          });
+          sharedViaNativeFiles = true;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+      }
     }
-  };
 
-  // Pre-paint inline script that runs synchronously before React paint
-  const prePaintSplashScript = `(function(){try{var k="menuz-splash-v5-"+${JSON.stringify(
-    tenant.id
-  )};if(sessionStorage.getItem(k)||(window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches)){document.documentElement.dataset.menuzSplashSkip="1";}}catch(e){}})();`;
+    if (!sharedViaNativeFiles) {
+      if (channel === "whatsapp") {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
+      } else {
+        window.location.href = targetUrl;
+      }
+    }
 
-  // SUSPENDED TENANT SCREEN
-  if (!tenant.is_active) {
-    return (
-      <main
-        className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6"
-        style={{ backgroundColor: themeColors.background, color: themeColors.text }}
-      >
-        <div
-          className="max-w-md w-full rounded-3xl p-6 sm:p-8 text-center space-y-6 border shadow-2xl"
-          style={{
-            backgroundColor: themeColors.card,
-            borderColor: themeColors.border,
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <MenuzLogo height={34} />
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="p-2.5 rounded-xl border"
-              style={{ borderColor: themeColors.border }}
-              aria-label="تبديل المظهر"
-            >
-              {theme === "dark" ? (
-                <Sun className="w-4 h-4" style={{ color: themeColors.accent }} />
-              ) : (
-                <Moon className="w-4 h-4" />
-              )}
-            </button>
-          </div>
+    setCartOpen(false);
+    setPostShareSession({
+      stage: "confirm_share",
+      channel,
+      invoiceText: message,
+      targetUrl,
+      hasAttachedProof: hasWhatsAppProof,
+      proofSharedNatively: sharedViaNativeFiles,
+      proofObjectUrl: hasWhatsAppProof ? proofPreviewUrl : null,
+      proofFileName: proofFile?.name ?? null,
+    });
+    setPostShareOpen(true);
+  }
 
-          {tenant.logo_url && (
-            <div
-              className="w-24 h-24 mx-auto rounded-full overflow-hidden border-2 shadow-xl"
-              style={{ borderColor: themeColors.accent }}
-            >
-              <Image
-                src={tenant.logo_url}
-                alt={tenant.name_ar}
-                width={96}
-                height={96}
-                className="w-full h-full object-cover"
-              />
-            </div>
-          )}
+  function handleConfirmShareCompleted() {
+    if (!postShareSession) return;
 
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 text-xs font-bold">
-              <PauseCircle className="w-4 h-4" />
-              <span>المنيو متوقف مؤقتاً</span>
-            </div>
-            <h1 className="text-2xl font-black">{tenant.name_ar}</h1>
-            <p className="text-sm leading-relaxed" style={{ color: themeColors.mutedText }}>
-              {tenant.suspended_message}
-            </p>
-          </div>
+    // 1. Record minimal statistical order_submit event (tenantId + eventId + channel ONLY)
+    const orderEventId = generateClientUuid();
+    void sendOrQueueAnalyticsEvent({
+      eventId: orderEventId,
+      tenantId: liveTenant.id,
+      eventType: "order_submit",
+      metadata: { channel: postShareSession.channel },
+    });
 
-          {tenant.phone && (
-            <a
-              href={`tel:${tenant.phone}`}
-              className="inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold shadow-lg"
-              style={{
-                backgroundColor: themeColors.accent,
-                color: themeColors.buttonText,
-              }}
-            >
-              <Phone className="w-4 h-4" />
-              <span>تواصل مع المطعم: {tenant.phone}</span>
-            </a>
-          )}
+    // 2. Save local restorable snapshot & clear active cart
+    setRestorableOrder({
+      cart: [...cart],
+      orderType,
+      deliveryAddress,
+      customerName,
+      customerPhone,
+      paymentMethod,
+      selectedWalletId,
+      transactionRef,
+      notes,
+    });
+    setCart([]);
+    setCheckoutStep("cart");
 
-          <div className="pt-2">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 text-xs font-bold hover:underline"
-              style={{ color: themeColors.accent }}
-            >
-              <Home className="w-3.5 h-3.5" />
-              <span>الصفحة الرئيسية العامة</span>
-            </Link>
-          </div>
-        </div>
-      </main>
+    // 3. Advance modal to Luxury Thank-You + Optional Experience Rating
+    setPostShareSession((prev) =>
+      prev ? { ...prev, stage: "thank_you" } : null
     );
   }
 
-  return (
-    <div
-      className="min-h-[100dvh] flex flex-col pb-[calc(6.5rem+env(safe-area-inset-bottom))] transition-colors duration-300 overflow-x-hidden"
-      style={{
-        backgroundColor: themeColors.background,
-        color: themeColors.text,
-      }}
-    >
-      {/* PRE-PAINT WELCOME SPLASH GATE (renders before menu content on first visit, never flashes menu) */}
-      <script dangerouslySetInnerHTML={{ __html: prePaintSplashScript }} />
-      {!splashDismissed && (
-        <div
-          className="menuz-splash-gate fixed inset-0 z-[90] flex flex-col items-center justify-center gap-5 px-6"
-          style={{
-            background: `linear-gradient(135deg, ${themeColors.primary} 0%, ${themeColors.background} 100%)`,
-            color: themeColors.primaryButtonText,
-          }}
-        >
-          <button
-            type="button"
-            onClick={dismissSplash}
-            className="absolute top-[calc(1.25rem+env(safe-area-inset-top))] left-5 px-3.5 py-2 rounded-full text-xs font-bold bg-white/15 hover:bg-white/25 text-white backdrop-blur-md transition min-h-[36px]"
-          >
-            تخطي ✕
-          </button>
+  function handleCancelBeforeSend() {
+    setPostShareOpen(false);
+    setPostShareSession(null);
+    setCheckoutStep("details");
+    setCartOpen(true);
+  }
 
-          {tenant.logo_url && (
-            <div
-              className="w-20 h-20 rounded-3xl overflow-hidden border-2 shadow-2xl"
-              style={{ borderColor: themeColors.accent }}
-            >
-              <Image
-                src={tenant.logo_url}
-                alt={tenant.name_ar}
-                width={80}
-                height={80}
-                priority
-                className="w-full h-full object-cover"
+  function handleCloseAfterThankYou() {
+    setPostShareOpen(false);
+    setPostShareSession(null);
+    clearProofFile();
+  }
+
+  // ==================== SUSPENDED TENANT VIEW ====================
+  if (!liveTenant.is_active) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 bg-navy-950 text-white">
+        <div className="max-w-md w-full rounded-3xl p-7 sm:p-8 text-center space-y-5 bg-navy-900/90 border border-white/10 shadow-2xl">
+          {liveTenant.logo_url ? (
+            <div className="w-20 h-20 mx-auto rounded-2xl p-2 bg-white/95 border border-white/20 flex items-center justify-center shadow-lg">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={liveTenant.logo_url}
+                alt={liveTenant.name_ar}
+                className="w-full h-full object-contain"
               />
             </div>
-          )}
-
-          <MenuzLogo forceTheme="dark" height={42} />
-
-          <div className="text-center space-y-1">
-            <p
-              className="text-xs tracking-widest font-bold"
-              style={{ color: themeColors.accent }}
-            >
-              أهلاً بكم في
-            </p>
-            <p className="font-display text-2xl font-black text-white">
-              {tenant.name_ar}
-            </p>
-            <p className="text-xs text-white/75">امسح.. اطلب.. واستمتع</p>
-          </div>
-
-          <div className="w-44 h-1 rounded-full bg-white/15 overflow-hidden">
-            <div
-              className="h-full animate-menuz-splash-bar"
-              style={{ backgroundColor: themeColors.accent }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* OFFLINE / CACHED STATUS BANNER */}
-      {(isOffline || usingOfflineCopy) && (
-        <div className="bg-amber-600 text-white py-2 px-3 sm:px-4 text-xs font-bold">
-          <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <WifiOff className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                تصفح دون اتصال{" "}
-                {lastSyncedAt
-                  ? `• آخر مزامنة: ${formatArabicDate(lastSyncedAt)}`
-                  : "• نسخة محفوظة قد لا تعكس أحدث تعديل"}
-              </span>
+          ) : (
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
+              <AlertTriangle className="w-8 h-8 text-amber-400" />
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (navigator.onLine) {
-                  setSyncingOffline(true);
-                  router.refresh();
-                  setTimeout(() => setSyncingOffline(false), 1000);
-                } else {
-                  toast("لا يزال الجهاز غير متصل بالإنترنت", "info");
-                }
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/25 hover:bg-black/40 shrink-0"
-            >
-              <RefreshCw
-                className={cn("w-3.5 h-3.5", syncingOffline && "animate-spin")}
-              />
-              <span>تحديث</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* HERO / COVER HEADER (Mobile-first safe-area & clean hierarchy) */}
-      <header
-        className="relative overflow-hidden border-b pt-[env(safe-area-inset-top)]"
-        style={{ borderColor: themeColors.border }}
-      >
-        <div
-          className="absolute inset-0"
-          style={{
-            background: tenant.cover_url
-              ? undefined
-              : `radial-gradient(circle at top right, ${themeColors.accent}36, transparent 58%), linear-gradient(135deg, ${themeColors.primary} 0%, ${themeColors.background} 100%)`,
-          }}
-        >
-          {tenant.cover_url && (
-            <>
-              <Image
-                src={tenant.cover_url}
-                alt={tenant.name_ar}
-                fill
-                priority
-                className="object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/62 to-black/35" />
-            </>
           )}
-        </div>
-
-        <div className="relative max-w-5xl mx-auto px-3.5 sm:px-6 pt-4 pb-6 sm:pb-8 text-white space-y-4 sm:space-y-5">
-          {/* Top Bar */}
-          <div className="flex items-center justify-between gap-2">
+          <h1 className="text-2xl font-extrabold">{liveTenant.name_ar}</h1>
+          <p className="text-slate-300 text-sm leading-relaxed">
+            {liveTenant.suspended_message ||
+              "نعتذر، هذا المنيو متوقف مؤقتاً للصيانة والتحديث. يرجى المحاولة لاحقاً."}
+          </p>
+          <div className="pt-4 border-t border-white/10 flex flex-col items-center gap-2">
+            <MenuzLogo forceTheme="dark" height={32} />
             <Link
               href="/"
-              className="inline-flex items-center gap-2 rounded-2xl px-2.5 py-1.5 bg-white/10 backdrop-blur-md border border-white/15 hover:bg-white/15 transition shrink-0"
+              className="text-xs text-brand-orange hover:underline font-semibold"
             >
-              <MenuzLogo forceTheme="dark" height={26} />
+              العودة إلى منصة مينوز الرئيسية
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== NOTIFICATIONS PORTAL POPOVER ====================
+  const notificationsPortal =
+    mounted && notifOpen
+      ? createPortal(
+          <div
+            ref={notifPopoverRef}
+            style={{
+              position: "fixed",
+              top: `${notifAnchor.top}px`,
+              left: `${notifAnchor.left}px`,
+              width: `${notifAnchor.width}px`,
+              maxHeight: `${notifAnchor.maxHeight}px`,
+              backgroundColor: palette.card,
+              color: palette.text,
+              borderColor: palette.border,
+            }}
+            className="z-[75] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
+            role="dialog"
+            aria-label="الإشعارات والعروض"
+          >
+            <div
+              className="p-3.5 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{ borderColor: palette.border }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <BellRing
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: palette.accent }}
+                />
+                <span className="font-extrabold text-xs sm:text-sm truncate">
+                  إشعارات {liveTenant.name_ar}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotifOpen(false)}
+                aria-label="إغلاق الإشعارات"
+                className="p-1.5 rounded-lg hover:opacity-75 transition shrink-0"
+                style={{ backgroundColor: palette.surface }}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div
+              className="p-3 border-b space-y-1.5 shrink-0"
+              style={{
+                borderColor: palette.border,
+                backgroundColor: palette.surface,
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold">
+                  تنبيهات العروض الفورية (Web Push)
+                </span>
+                <button
+                  type="button"
+                  disabled={pushBusy}
+                  onClick={handleToggleWebPush}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition shrink-0"
+                  style={{
+                    backgroundColor: pushSubscribed
+                      ? "rgba(16,185,129,0.16)"
+                      : palette.accent,
+                    color: pushSubscribed ? "#10B981" : palette.buttonText,
+                  }}
+                >
+                  {pushBusy
+                    ? "..."
+                    : pushSubscribed
+                    ? "مفعّلة ✓"
+                    : "تفعيل التنبيهات"}
+                </button>
+              </div>
+              {pushStatusMsg && (
+                <p
+                  className="text-[11px] leading-relaxed"
+                  style={{ color: palette.mutedText }}
+                >
+                  {pushStatusMsg}
+                </p>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {notifications.length === 0 ? (
+                <p
+                  className="text-xs text-center py-6"
+                  style={{ color: palette.mutedText }}
+                >
+                  لا توجد إشعارات جديدة حالياً
+                </p>
+              ) : (
+                notifications.map((n) => (
+                  <div
+                    key={n.id}
+                    className="p-3 rounded-xl border space-y-1"
+                    style={{
+                      backgroundColor: palette.surface,
+                      borderColor: palette.border,
+                    }}
+                  >
+                    <p className="text-xs font-extrabold">{n.title}</p>
+                    <p
+                      className="text-xs leading-relaxed"
+                      style={{ color: palette.mutedText }}
+                    >
+                      {n.body}
+                    </p>
+                    <p className="text-[10px] opacity-65 pt-0.5">
+                      {formatArabicDate(n.created_at)}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
+  return (
+    <div
+      className="min-h-[100dvh] flex flex-col transition-colors duration-300 overflow-x-hidden"
+      style={
+        {
+          backgroundColor: palette.background,
+          color: palette.text,
+          "--tenant-primary": palette.primary,
+          "--tenant-accent": palette.accent,
+          "--tenant-bg": palette.background,
+          "--tenant-card": palette.card,
+          "--tenant-surface": palette.surface,
+          "--tenant-text": palette.text,
+          "--tenant-muted": palette.mutedText,
+          "--tenant-border": palette.border,
+          "--tenant-btn-text": palette.buttonText,
+        } as React.CSSProperties
+      }
+    >
+      {/* Pre-paint inline check to avoid splash flash on revisits */}
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `(function(){try{if(sessionStorage.getItem("menuz_splash_seen_${tenant.id}")==="1"){document.documentElement.dataset.menuzSplashSkip="1";}}catch(_){}})();`,
+        }}
+      />
+
+      {/* ==================== WELCOME SPLASH SCREEN ==================== */}
+      <AnimatePresence>
+        {showSplash && (
+          <motion.div
+            initial={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.35 }}
+            onClick={() => setShowSplash(false)}
+            className="menuz-splash-gate fixed inset-0 z-[100] flex flex-col items-center justify-center p-6 text-white cursor-pointer"
+            style={{
+              background: `radial-gradient(circle at 50% 30%, ${hexWithAlpha(
+                palette.accent,
+                0.32
+              )}, transparent 65%), linear-gradient(160deg, ${
+                palette.primary
+              } 0%, #050914 100%)`,
+            }}
+          >
+            <motion.div
+              initial={{ scale: 0.88, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ duration: 0.4, ease: "easeOut" }}
+              className="flex flex-col items-center text-center space-y-4 max-w-sm"
+            >
+              {liveTenant.logo_url ? (
+                <div className="w-24 h-24 rounded-3xl p-2.5 bg-white/95 shadow-2xl border-2 border-white/30 flex items-center justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={liveTenant.logo_url}
+                    alt={liveTenant.name_ar}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div
+                  className="w-20 h-20 rounded-3xl flex items-center justify-center text-3xl font-extrabold shadow-2xl"
+                  style={{
+                    backgroundColor: palette.accent,
+                    color: palette.buttonText,
+                  }}
+                >
+                  {liveTenant.name_ar.slice(0, 1)}
+                </div>
+              )}
+              <div className="space-y-1">
+                <p className="text-xs font-bold tracking-wider uppercase text-white/75">
+                  أهلاً وسهلاً بك في
+                </p>
+                <h2 className="text-2xl sm:text-3xl font-extrabold">
+                  {liveTenant.name_ar}
+                </h2>
+                {liveTenant.name_en && (
+                  <p className="text-xs font-semibold text-white/70">
+                    {liveTenant.name_en}
+                  </p>
+                )}
+              </div>
+              <div className="w-28 h-1 rounded-full bg-white/15 overflow-hidden">
+                <motion.div
+                  initial={{ x: "100%" }}
+                  animate={{ x: "-100%" }}
+                  transition={{ duration: 1.35, ease: "easeInOut" }}
+                  className="w-full h-full rounded-full"
+                  style={{ backgroundColor: palette.accent }}
+                />
+              </div>
+              <div className="pt-3 flex items-center gap-2 opacity-85">
+                <span className="text-[11px] text-white/70">مشغّل بواسطة</span>
+                <MenuzLogo forceTheme="dark" height={22} />
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* First-visit PWA Install Hint */}
+      <PwaOnboardingHint
+        tenantSlug={liveTenant.slug}
+        tenantName={liveTenant.name_ar}
+        tenantId={liveTenant.id}
+        accentColor={palette.accent}
+      />
+
+      {/* Portal Notifications Popover (Never clipped by header overflow) */}
+      {notificationsPortal}
+
+      {/* ==================== HERO / COVER HEADER ==================== */}
+      <header
+        className="relative overflow-hidden border-b"
+        style={{
+          borderColor: palette.border,
+          background: liveTenant.cover_url
+            ? undefined
+            : `linear-gradient(135deg, ${palette.primary} 0%, #071122 100%)`,
+        }}
+      >
+        {liveTenant.cover_url && (
+          <div className="absolute inset-0 z-0">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={liveTenant.cover_url}
+              alt={liveTenant.name_ar}
+              className="w-full h-full object-cover"
+            />
+            {/* Top subtle vignette for bar controls + smooth bottom-to-top gradient keeping cover colors vibrant */}
+            <div className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/55 via-black/20 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+          </div>
+        )}
+
+        {!liveTenant.cover_url && (
+          <div
+            className="absolute inset-0 z-0 pointer-events-none"
+            style={{
+              background: `radial-gradient(circle at 80% 15%, ${hexWithAlpha(
+                palette.accent,
+                0.24
+              )}, transparent 55%), linear-gradient(to top, rgba(3,8,18,0.65), transparent)`,
+            }}
+          />
+        )}
+
+        <div className="relative z-10 max-w-6xl mx-auto px-3.5 sm:px-6 pt-3.5 pb-6 sm:pb-9 text-white">
+          {/* Top Utility Bar — Clean Mobile Spacing */}
+          <div className="flex items-center justify-between gap-2 mb-5 sm:mb-7">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1.5 bg-black/40 hover:bg-black/55 backdrop-blur-md border border-white/15 transition shrink-0"
+              title="العودة إلى منصة مينوز"
+            >
+              <MenuzLogo forceTheme="dark" height={21} />
+              <ChevronLeft className="w-3.5 h-3.5 text-white/75" />
             </Link>
 
             <div className="flex items-center gap-1.5 sm:gap-2">
-              {/* Notifications Bell + Per-Tenant Web Push */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNotifOpen((v) => !v);
-                    setUnreadCount(0);
-                  }}
-                  className="relative p-2.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15 hover:bg-white/20 transition min-h-[40px] min-w-[40px] flex items-center justify-center"
-                  aria-label="الإشعارات"
-                  title="الإشعارات"
-                >
-                  <Bell className="w-4 h-4" style={{ color: themeColors.accent }} />
-                  {unreadCount > 0 && (
-                    <span
-                      className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black flex items-center justify-center shadow"
-                      style={{
-                        backgroundColor: themeColors.accent,
-                        color: themeColors.buttonText,
-                      }}
-                    >
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
+              {/* Notifications Bell Trigger */}
+              <button
+                ref={notifButtonRef}
+                type="button"
+                onClick={() => {
+                  updateNotifPosition();
+                  setNotifOpen((prev) => !prev);
+                }}
+                className="relative p-2 rounded-full bg-black/40 hover:bg-black/55 border border-white/15 backdrop-blur-md transition"
+                aria-label="الإشعارات"
+                aria-expanded={notifOpen}
+              >
+                {pushSubscribed ? (
+                  <BellRing className="w-4 h-4 text-emerald-400" />
+                ) : (
+                  <Bell className="w-4 h-4" />
+                )}
+                {notifications.length > 0 && (
+                  <span
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center"
+                    style={{
+                      backgroundColor: palette.accent,
+                      color: palette.buttonText,
+                    }}
+                  >
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
 
-                <AnimatePresence>
-                  {notifOpen && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                      className="absolute left-0 mt-2 w-80 max-w-[calc(100vw-1.75rem)] rounded-2xl p-4 border shadow-2xl z-50 space-y-3"
-                      style={{
-                        backgroundColor: themeColors.card,
-                        color: themeColors.text,
-                        borderColor: themeColors.border,
-                      }}
-                    >
-                      <div
-                        className="flex items-center justify-between border-b pb-2"
-                        style={{ borderColor: themeColors.border }}
-                      >
-                        <span
-                          className="font-extrabold text-xs flex items-center gap-1.5"
-                          style={{ color: themeColors.accent }}
-                        >
-                          <Bell className="w-3.5 h-3.5" />
-                          <span>إشعارات {tenant.name_ar}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setNotifOpen(false)}
-                          className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {pushSupported && (
-                        <button
-                          type="button"
-                          disabled={subscribingPush}
-                          onClick={handleToggleWebPush}
-                          className="w-full rounded-xl py-2.5 px-3 text-xs font-bold flex items-center justify-center gap-1.5 border transition"
-                          style={{
-                            borderColor: themeColors.accent,
-                            backgroundColor: pushSubscribed
-                              ? themeColors.accentSoft
-                              : "transparent",
-                            color: themeColors.accent,
-                          }}
-                        >
-                          <BellRing className="w-3.5 h-3.5" />
-                          <span>
-                            {pushSubscribed
-                              ? `إشعارات ${tenant.name_ar} مفعّلة (إلغاء)`
-                              : `اشترك في إشعارات ${tenant.name_ar}`}
-                          </span>
-                        </button>
-                      )}
-
-                      {notifications.length === 0 ? (
-                        <p
-                          className="text-xs text-center py-4"
-                          style={{ color: themeColors.mutedText }}
-                        >
-                          لا توجد إشعارات حالياً.
-                        </p>
-                      ) : (
-                        <div className="space-y-2 max-h-60 overflow-y-auto">
-                          {notifications.map((n) => (
-                            <div
-                              key={n.id}
-                              className="rounded-xl p-3 border space-y-1"
-                              style={{
-                                backgroundColor: themeColors.surface,
-                                borderColor: themeColors.border,
-                              }}
-                            >
-                              <p
-                                className="font-bold text-xs"
-                                style={{ color: themeColors.accent }}
-                              >
-                                {n.title}
-                              </p>
-                              <p className="text-xs leading-relaxed">{n.body}</p>
-                              <p
-                                className="text-[10px]"
-                                style={{ color: themeColors.mutedText }}
-                              >
-                                {formatArabicDate(n.created_at)}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-
+              {/* Per-Tenant PWA Install Button */}
               <PwaInstallButton
-                variant="outline"
-                appTitle={tenant.name_ar}
-                tenantId={tenant.id}
-                tenantSlug={tenant.slug}
-                label="تثبيت"
-                className="bg-white/10 border-white/20 text-white hover:bg-white/20"
+                tenantName={liveTenant.name_ar}
+                tenantId={liveTenant.id}
+                accentColor={palette.accent}
+                compact
               />
 
+              {/* Theme Toggle */}
               <button
                 type="button"
                 onClick={toggleTheme}
-                className="p-2.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15 hover:bg-white/20 transition min-h-[40px] min-w-[40px] flex items-center justify-center"
-                aria-label="تبديل الوضع الليلي"
+                aria-label="تبديل المظهر"
+                className="p-2 rounded-full bg-black/40 hover:bg-black/55 border border-white/15 backdrop-blur-md transition"
               >
                 {theme === "dark" ? (
-                  <Sun className="w-4 h-4" style={{ color: themeColors.accent }} />
+                  <Sun className="w-4 h-4 text-amber-300" />
                 ) : (
                   <Moon className="w-4 h-4 text-white" />
                 )}
@@ -1565,292 +1478,378 @@ export function PublicMenuClient({
             </div>
           </div>
 
-          {/* Tenant Identity */}
-          <div className="flex flex-row sm:items-center gap-3.5 sm:gap-5">
-            <div
-              className="w-20 h-20 sm:w-28 sm:h-28 rounded-2xl sm:rounded-3xl overflow-hidden border-2 shadow-2xl shrink-0"
-              style={{
-                borderColor: themeColors.accent,
-                backgroundColor: themeColors.primary,
-              }}
-            >
-              {tenant.logo_url ? (
-                <Image
-                  src={tenant.logo_url}
-                  alt={tenant.name_ar}
-                  width={112}
-                  height={112}
-                  priority
-                  className="w-full h-full object-cover"
-                />
+          {/* Restaurant Identity — Uncropped Logo + Clear Contrast */}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 sm:gap-5">
+            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+              {liveTenant.logo_url ? (
+                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl p-1.5 bg-white/95 shadow-2xl border-2 border-white/30 shrink-0 flex items-center justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={liveTenant.logo_url}
+                    alt={liveTenant.name_ar}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
               ) : (
                 <div
-                  className="w-full h-full flex items-center justify-center text-2xl sm:text-3xl font-black"
-                  style={{ color: themeColors.accent }}
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center text-2xl sm:text-3xl font-extrabold shadow-2xl border-2 border-white/25 shrink-0"
+                  style={{
+                    backgroundColor: palette.accent,
+                    color: palette.buttonText,
+                  }}
                 >
-                  {tenant.name_ar.slice(0, 1)}
+                  {liveTenant.name_ar.slice(0, 1)}
                 </div>
               )}
-            </div>
 
-            <div className="flex-1 min-w-0 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-2xl sm:text-4xl font-black text-white leading-tight">
-                  {tenant.name_ar}
-                </h1>
-                {tenant.name_en && (
-                  <span
-                    className="px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider bg-white/10 border border-white/15"
-                    style={{ color: themeColors.accent }}
-                  >
-                    {tenant.name_en}
-                  </span>
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight drop-shadow-[0_2px_8px_rgba(0,0,0,0.65)]">
+                    {liveTenant.name_ar}
+                  </h1>
+                  {liveTenant.name_en && (
+                    <span className="text-[11px] sm:text-xs font-bold px-2.5 py-0.5 rounded-full bg-black/40 border border-white/15 backdrop-blur-sm">
+                      {liveTenant.name_en}
+                    </span>
+                  )}
+                </div>
+                {liveTenant.description && (
+                  <p className="text-xs sm:text-sm text-white/90 max-w-xl leading-relaxed drop-shadow-[0_1px_4px_rgba(0,0,0,0.6)] line-clamp-2">
+                    {liveTenant.description}
+                  </p>
                 )}
               </div>
+            </div>
 
-              {tenant.description && (
-                <p className="text-xs sm:text-sm text-slate-200 max-w-2xl leading-relaxed line-clamp-2 sm:line-clamp-none">
-                  {tenant.description}
-                </p>
+            {/* Story & Social Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              {liveTenant.story && (
+                <button
+                  type="button"
+                  onClick={() => setStoryOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold bg-black/40 hover:bg-black/55 border border-white/20 backdrop-blur-md transition"
+                >
+                  <Sparkles
+                    className="w-3.5 h-3.5"
+                    style={{ color: palette.accent }}
+                  />
+                  <span>قصتنا</span>
+                </button>
+              )}
+              {liveTenant.instagram && (
+                <a
+                  href={
+                    liveTenant.instagram.startsWith("http")
+                      ? liveTenant.instagram
+                      : `https://instagram.com/${liveTenant.instagram.replace(
+                          "@",
+                          ""
+                        )}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Instagram"
+                  className="p-2 rounded-xl bg-black/40 hover:bg-black/55 border border-white/20 backdrop-blur-md transition"
+                >
+                  <Instagram className="w-4 h-4" />
+                </a>
+              )}
+              {liveTenant.facebook && (
+                <a
+                  href={
+                    liveTenant.facebook.startsWith("http")
+                      ? liveTenant.facebook
+                      : `https://facebook.com/${liveTenant.facebook}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Facebook"
+                  className="p-2 rounded-xl bg-black/40 hover:bg-black/55 border border-white/20 backdrop-blur-md transition"
+                >
+                  <Facebook className="w-4 h-4" />
+                </a>
               )}
             </div>
           </div>
 
-          {/* Location, delivery & story badges */}
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200">
-            {tenant.address && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 border border-white/10">
-                <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: themeColors.accent }} />
-                <span>{tenant.address}</span>
+          {/* Info Chips */}
+          <div className="flex flex-wrap items-center gap-2 mt-4 pt-3.5 border-t border-white/15 text-[11px] sm:text-xs text-white/90">
+            {liveTenant.address && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/35 backdrop-blur-sm">
+                <MapPin
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: palette.accent }}
+                />
+                <span className="truncate max-w-[230px] sm:max-w-none">
+                  {liveTenant.address}
+                </span>
               </span>
             )}
-            {tenant.has_delivery && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 font-semibold">
-                <Truck className="w-3.5 h-3.5 shrink-0" />
-                <span>{tenant.delivery_note || "خدمة التوصيل متوفرة"}</span>
-              </span>
-            )}
-            {tenant.story && (
-              <button
-                type="button"
-                onClick={() => setStoryOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-bold transition"
-                style={{
-                  backgroundColor: themeColors.accentSoft,
-                  borderColor: themeColors.accent,
-                  color: "#FFFFFF",
-                }}
+            {liveTenant.phone && (
+              <a
+                href={`tel:${liveTenant.phone}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/50 backdrop-blur-sm transition"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>قصتنا</span>
-                {storyOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
+                <Phone
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: palette.accent }}
+                />
+                <span dir="ltr">{liveTenant.phone}</span>
+              </a>
             )}
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/35 backdrop-blur-sm">
+              {liveTenant.has_delivery ? (
+                <>
+                  <Truck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>{liveTenant.delivery_note || "خدمة التوصيل متاحة"}</span>
+                </>
+              ) : (
+                <>
+                  <Store className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>استلام من الفرع</span>
+                </>
+              )}
+            </span>
           </div>
-
-          <TenantSocialIcons tenant={tenant} themeColors={themeColors} inHeader />
-
-          <AnimatePresence>
-            {storyOpen && tenant.story && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="overflow-hidden"
-              >
-                <div className="rounded-2xl p-4 bg-white/10 backdrop-blur-md border border-white/15 text-xs sm:text-sm leading-relaxed text-slate-100">
-                  {tenant.story}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
         </div>
       </header>
 
-      {/* ANIMATED OFFERS MARQUEE */}
+      {/* ==================== SCHEDULED OFFERS STRIP ==================== */}
       {activeOffers.length > 0 && (
-        <div
-          className="py-2 overflow-hidden border-b shadow-md"
+        <section
+          className="border-b"
           style={{
-            backgroundColor: themeColors.accent,
-            color: themeColors.buttonText,
-            borderColor: themeColors.border,
+            backgroundColor: palette.accentSoft,
+            borderColor: palette.border,
           }}
         >
-          <div className="flex w-max animate-marquee-rtl gap-8 px-4">
-            {[...activeOffers, ...activeOffers].map((offer, i) => (
-              <div
-                key={`${offer.id}-${i}`}
-                className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold shrink-0"
-              >
-                <span className="px-2 py-0.5 rounded-full bg-black/25 text-white text-[11px]">
-                  {offer.badge_text}
-                </span>
-                <span>{offer.title}</span>
-                {offer.discount_text && (
-                  <span className="px-2 py-0.5 rounded-md bg-white text-slate-900 text-[11px] font-black">
-                    {offer.discount_text}
+          <div className="max-w-6xl mx-auto px-3.5 sm:px-6 py-3">
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
+              {activeOffers.map((offer) => (
+                <div
+                  key={offer.id}
+                  style={{
+                    backgroundColor: palette.card,
+                    borderColor: hexWithAlpha(palette.accent, 0.35),
+                  }}
+                  className="shrink-0 flex items-center gap-3 rounded-2xl px-4 py-2.5 border shadow-sm"
+                >
+                  <span
+                    className="px-2.5 py-1 rounded-lg text-xs font-extrabold"
+                    style={{
+                      backgroundColor: palette.accent,
+                      color: palette.buttonText,
+                    }}
+                  >
+                    {offer.badge_text ||
+                      (offer.discount_percentage
+                        ? `خصم ${offer.discount_percentage}%`
+                        : "عرض خاص")}
                   </span>
-                )}
-                {offer.description && (
-                  <span className="opacity-90 font-normal text-xs">
-                    — {offer.description}
-                  </span>
-                )}
-              </div>
-            ))}
+                  <div>
+                    <p className="text-xs sm:text-sm font-extrabold">
+                      {offer.title}
+                    </p>
+                    {offer.description && (
+                      <p
+                        className="text-[11px]"
+                        style={{ color: palette.mutedText }}
+                      >
+                        {offer.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* FIRST-VISIT PER-TENANT PWA ONBOARDING HINT */}
-      <PwaOnboardingHint
-        tenantId={tenant.id}
-        slug={tenant.slug}
-        appTitle={tenant.name_ar}
-        accentColor={themeColors.accent}
-        buttonTextColor={themeColors.buttonText}
-      />
-
-      {/* SLEEK FEATURED ITEMS CAROUSEL (Compact, Faster, Instant Pause & Auto-Resume) */}
-      {featuredItems.length > 0 && (
-        <section className="max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-5">
+      {/* ==================== FEATURED ITEMS CAROUSEL ==================== */}
+      {featuredItems.length > 0 && !searchQuery && (
+        <section className="max-w-6xl w-full mx-auto px-3.5 sm:px-6 pt-5 sm:pt-6">
           <div className="flex items-center justify-between mb-2.5">
-            <h2 className="font-display text-base sm:text-lg font-black flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4" style={{ color: themeColors.accent }} />
-              <span>الأصناف المميزة</span>
-            </h2>
-            {featuredItems.length > 1 && !reducedMotion && (
-              <span
-                className="text-[11px] font-semibold"
-                style={{ color: themeColors.mutedText }}
-              >
-                {featuredPaused ? "متوقف مؤقتاً" : "يتحرك تلقائياً"}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              <Flame className="w-5 h-5" style={{ color: palette.accent }} />
+              <h2 className="text-base sm:text-lg font-extrabold">
+                الأصناف المميزة
+              </h2>
+            </div>
+            <span
+              className="text-[11px] font-semibold"
+              style={{ color: palette.mutedText }}
+            >
+              اسحب لاستعراض المختارات
+            </span>
           </div>
 
           <div
             ref={featuredStripRef}
-            onPointerDown={pauseFeaturedCarousel}
-            onPointerUp={() => resumeFeaturedCarousel(700)}
-            onPointerCancel={() => resumeFeaturedCarousel(700)}
-            onTouchStart={pauseFeaturedCarousel}
-            onTouchEnd={() => resumeFeaturedCarousel(700)}
-            onMouseEnter={pauseFeaturedCarousel}
-            onMouseLeave={() => resumeFeaturedCarousel(250)}
-            onFocusCapture={pauseFeaturedCarousel}
-            onBlurCapture={() => resumeFeaturedCarousel(350)}
-            className="flex gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar pb-1.5 snap-x touch-pan-x"
+            onMouseEnter={() => pauseFeaturedBriefly()}
+            onMouseLeave={() => pauseFeaturedBriefly(1500)}
+            onFocusCapture={() => pauseFeaturedBriefly()}
+            onBlurCapture={() => pauseFeaturedBriefly(1500)}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              pointerGestureRef.current = {
+                active: true,
+                startX: t ? t.clientX : 0,
+                startY: t ? t.clientY : 0,
+                movedHorizontally: false,
+              };
+              pauseFeaturedBriefly();
+            }}
+            onTouchMove={(e) => {
+              const t = e.touches[0];
+              if (!t || !pointerGestureRef.current.active) return;
+              const dx = Math.abs(t.clientX - pointerGestureRef.current.startX);
+              const dy = Math.abs(t.clientY - pointerGestureRef.current.startY);
+              if (dx > 10 && dx > dy) {
+                pointerGestureRef.current.movedHorizontally = true;
+              }
+            }}
+            onTouchEnd={() => {
+              pointerGestureRef.current.active = false;
+              pauseFeaturedBriefly(2800);
+            }}
+            onTouchCancel={() => {
+              pointerGestureRef.current.active = false;
+              pauseFeaturedBriefly(2800);
+            }}
+            onPointerDown={(e) => {
+              pointerGestureRef.current = {
+                active: true,
+                startX: e.clientX,
+                startY: e.clientY,
+                movedHorizontally: false,
+              };
+              pauseFeaturedBriefly();
+            }}
+            onPointerMove={(e) => {
+              if (!pointerGestureRef.current.active) return;
+              const dx = Math.abs(e.clientX - pointerGestureRef.current.startX);
+              const dy = Math.abs(e.clientY - pointerGestureRef.current.startY);
+              if (dx > 10 && dx > dy) {
+                pointerGestureRef.current.movedHorizontally = true;
+              }
+            }}
+            onPointerUp={() => {
+              pointerGestureRef.current.active = false;
+              pauseFeaturedBriefly(2800);
+            }}
+            onPointerCancel={() => {
+              pointerGestureRef.current.active = false;
+              pauseFeaturedBriefly(2800);
+            }}
+            className="flex gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar pb-1.5 touch-manipulation"
           >
             {featuredItems.map((item) => {
-              const qty = getQty(item.id);
+              const priceInfo = getItemPriceDisplayInfo(item);
+              const totalQty = getItemTotalQty(item.id);
+
               return (
                 <div
                   key={item.id}
-                  className="snap-start shrink-0 w-40 sm:w-48 rounded-2xl overflow-hidden border flex flex-col shadow-sm transition hover:-translate-y-0.5"
-                  style={{
-                    backgroundColor: themeColors.card,
-                    borderColor: themeColors.border,
+                  onClick={() => {
+                    if (pointerGestureRef.current.movedHorizontally) {
+                      pointerGestureRef.current.movedHorizontally = false;
+                      return;
+                    }
+                    openItemDetail(item);
                   }}
+                  style={{
+                    backgroundColor: palette.card,
+                    borderColor: palette.border,
+                  }}
+                  className="shrink-0 w-44 sm:w-64 cursor-pointer group rounded-2xl overflow-hidden border shadow-sm hover:shadow-xl transition-all"
                 >
-                  <div
-                    onClick={() => openItemDetail(item)}
-                    className="aspect-[4/3] w-full relative cursor-pointer"
-                  >
+                  <div className="relative h-28 sm:h-36 bg-slate-200 dark:bg-navy-900 overflow-hidden">
                     {item.image_url ? (
-                      <Image
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
                         src={item.image_url}
                         alt={item.name}
-                        fill
                         loading="lazy"
-                        className="object-cover"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (
-                      <DishArtFallback name={item.name} themeColors={themeColors} compact />
+                      <div className="w-full h-full flex items-center justify-center text-slate-400">
+                        <UtensilsCrossed className="w-8 h-8 opacity-50" />
+                      </div>
                     )}
                     <span
-                      className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold backdrop-blur-md"
+                      className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-extrabold shadow"
                       style={{
-                        backgroundColor: themeColors.primary,
-                        color: themeColors.primaryButtonText,
+                        backgroundColor: palette.accent,
+                        color: palette.buttonText,
                       }}
                     >
-                      ⭐ مميز
+                      مميز
                     </span>
+                    {totalQty > 0 && (
+                      <span
+                        className="absolute top-2 left-2 min-w-[22px] h-[22px] px-1.5 rounded-full text-[11px] font-black shadow flex items-center justify-center"
+                        style={{
+                          backgroundColor: palette.primary,
+                          color: palette.primaryButtonText,
+                        }}
+                      >
+                        {totalQty}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2">
-                    <div
-                      onClick={() => openItemDetail(item)}
-                      className="cursor-pointer"
-                    >
-                      <h3 className="font-extrabold text-xs sm:text-sm line-clamp-1">
-                        {item.name}
-                      </h3>
-                      {(item.ingredients || item.description) && (
-                        <p
-                          className="text-[11px] line-clamp-1 mt-0.5"
-                          style={{ color: themeColors.mutedText }}
-                        >
-                          {item.ingredients || item.description}
-                        </p>
-                      )}
-                    </div>
-
+                  <div className="p-2.5 sm:p-3.5 space-y-1.5">
+                    <h3 className="font-extrabold text-xs sm:text-sm truncate">
+                      {item.name}
+                    </h3>
                     <div className="flex items-center justify-between gap-1.5">
-                      <span
-                        className="font-black text-xs sm:text-sm truncate"
-                        style={{ color: themeColors.accent }}
-                      >
-                        {formatPrice(item.price, tenant.currency)}
-                      </span>
-                      {qty === 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => addToCart(item)}
-                          className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition hover:brightness-110 shrink-0"
-                          style={{
-                            backgroundColor: themeColors.accent,
-                            color: themeColors.buttonText,
-                          }}
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>أضف</span>
-                        </button>
-                      ) : (
-                        <div
-                          className="inline-flex items-center gap-1.5 rounded-xl px-1.5 py-1 border shrink-0"
-                          style={{
-                            backgroundColor: themeColors.accentSoft,
-                            borderColor: themeColors.accent,
-                          }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => updateQty(item.id, -1)}
-                            className="p-0.5"
-                            style={{ color: themeColors.accent }}
+                      <div className="min-w-0">
+                        {priceInfo.startingFrom && (
+                          <span
+                            className="block text-[10px] font-bold leading-tight"
+                            style={{ color: palette.mutedText }}
                           >
-                            <Minus className="w-3 h-3" />
-                          </button>
-                          <span className="text-[11px] font-black min-w-[14px] text-center">
-                            {qty}
+                            يبدأ من
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => updateQty(item.id, 1)}
-                            className="p-0.5"
-                            style={{ color: themeColors.accent }}
-                          >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
+                        )}
+                        <span
+                          className="font-extrabold text-xs sm:text-sm"
+                          style={{ color: palette.accent }}
+                        >
+                          {formatPrice(
+                            priceInfo.displayPrice,
+                            liveTenant.currency
+                          )}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (priceInfo.hasOptions) {
+                            openItemDetail(item);
+                          } else {
+                            quickAddPlainItem(item);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold transition hover:scale-105 shrink-0 flex items-center gap-1"
+                        style={{
+                          backgroundColor: palette.accent,
+                          color: palette.buttonText,
+                        }}
+                      >
+                        {priceInfo.hasOptions ? (
+                          <span>{priceInfo.ctaLabel}</span>
+                        ) : (
+                          <>
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>أضف</span>
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1860,1648 +1859,1406 @@ export function PublicMenuClient({
         </section>
       )}
 
-      {/* STICKY CATEGORIES + SEARCH + VIEW MODE SWITCHER */}
+      {/* ==================== STICKY SEARCH, VIEW SWITCHER & CATEGORIES ==================== */}
       <div
-        className="sticky top-0 z-30 mt-4 backdrop-blur-xl border-y"
+        className="sticky top-0 z-30 backdrop-blur-xl border-b mt-4"
         style={{
-          backgroundColor: `${themeColors.background}EB`,
-          borderColor: themeColors.border,
+          backgroundColor: hexWithAlpha(palette.background, 0.9),
+          borderColor: palette.border,
         }}
       >
-        <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-2.5 sm:py-3 space-y-2.5">
-          {/* Categories Strip + View Switcher */}
-          <div className="flex items-center justify-between gap-2">
-            {categories.length > 0 ? (
-              <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar flex-1">
-                {categories.map((cat) => {
-                  const active = activeCategoryId === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => scrollToCategory(cat.id)}
-                      className="shrink-0 px-3.5 py-2 rounded-full text-xs sm:text-sm font-bold transition-all border min-h-[38px]"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: themeColors.accent,
-                              color: themeColors.buttonText,
-                              borderColor: themeColors.accent,
-                            }
-                          : {
-                              backgroundColor: themeColors.card,
-                              color: themeColors.text,
-                              borderColor: themeColors.border,
-                            }
-                      }
-                    >
-                      {cat.name}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="flex-1" />
-            )}
-
-            {/* Distinct View Mode Switcher (persisted per tenant.id) */}
-            <div
-              className="shrink-0 inline-flex items-center gap-0.5 rounded-xl p-1 border"
-              style={{
-                backgroundColor: themeColors.card,
-                borderColor: themeColors.border,
-              }}
-              role="group"
-              aria-label="تبديل طريقة العرض"
-            >
-              {(
-                [
-                  { key: "cards", icon: LayoutGrid, label: "بطاقات" },
-                  { key: "list", icon: List, label: "قائمة" },
-                  { key: "classic", icon: BookOpen, label: "كلاسيكي" },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.key}
-                  type="button"
-                  onClick={() => changeViewMode(m.key)}
-                  title={m.label}
-                  aria-label={m.label}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition min-h-[34px]"
-                  style={
-                    viewMode === m.key
-                      ? {
-                          backgroundColor: themeColors.accent,
-                          color: themeColors.buttonText,
-                        }
-                      : { color: themeColors.mutedText }
-                  }
-                >
-                  <m.icon className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{m.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Search & Badge Filter */}
-          <div className="flex flex-col sm:flex-row gap-2">
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-6 py-3 space-y-2.5">
+          <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search
                 className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2"
-                style={{ color: themeColors.mutedText }}
+                style={{ color: palette.mutedText }}
               />
               <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="ابحث عن صنف أو مكوّن..."
-                className="w-full rounded-xl pr-10 pl-4 py-2 text-sm border focus:outline-none min-h-[42px]"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={arDictionary.menu.searchPlaceholder}
                 style={{
-                  backgroundColor: themeColors.card,
-                  borderColor: themeColors.border,
-                  color: themeColors.text,
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                  color: palette.text,
                 }}
+                className="w-full pr-10 pl-4 py-2.5 rounded-xl border text-xs sm:text-sm focus:outline-none"
               />
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div
+              className="inline-flex items-center rounded-xl p-1 border shrink-0"
+              style={{
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+              }}
+            >
               {(
                 [
-                  { key: "all", label: "الكل" },
-                  { key: "best_seller", label: "🔥 الأكثر طلباً" },
-                  { key: "new", label: "🆕 جديد" },
-                  { key: "limited_offer", label: "⏰ عرض محدود" },
+                  { id: "cards", icon: LayoutGrid, label: "بطاقات" },
+                  { id: "list", icon: List, label: "قائمة" },
+                  { id: "classic", icon: BookOpen, label: "كلاسيكي" },
                 ] as const
-              ).map((chip) => {
-                const active = badgeFilter === chip.key;
+              ).map((m) => {
+                const Icon = m.icon;
+                const active = viewMode === m.id;
                 return (
                   <button
-                    key={chip.key}
+                    key={m.id}
                     type="button"
-                    onClick={() => setBadgeFilter(chip.key)}
-                    className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border transition min-h-[38px]"
+                    onClick={() => setViewMode(m.id)}
+                    title={m.label}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all"
                     style={
                       active
                         ? {
-                            backgroundColor: themeColors.accentSoft,
-                            borderColor: themeColors.accent,
-                            color: themeColors.accent,
+                            backgroundColor: palette.accent,
+                            color: palette.buttonText,
                           }
-                        : {
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
-                            color: themeColors.mutedText,
-                          }
+                        : { color: palette.mutedText }
                     }
                   >
-                    {chip.label}
+                    <Icon className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{m.label}</span>
                   </button>
                 );
               })}
             </div>
           </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveCategory("all")}
+              className="shrink-0 px-4 py-1.5 rounded-full text-xs font-extrabold transition-all border"
+              style={
+                activeCategory === "all"
+                  ? {
+                      backgroundColor: palette.accent,
+                      color: palette.buttonText,
+                      borderColor: palette.accent,
+                    }
+                  : {
+                      backgroundColor: palette.surface,
+                      color: palette.mutedText,
+                      borderColor: palette.border,
+                    }
+              }
+            >
+              الكل ({sortedItems.length})
+            </button>
+
+            {sortedCategories.map((cat) => {
+              const active = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setActiveCategory(cat.id)}
+                  className="shrink-0 px-4 py-1.5 rounded-full text-xs font-extrabold transition-all border"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: palette.accent,
+                          color: palette.buttonText,
+                          borderColor: palette.accent,
+                        }
+                      : {
+                          backgroundColor: palette.surface,
+                          color: palette.mutedText,
+                          borderColor: palette.border,
+                        }
+                  }
+                >
+                  {cat.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* RESTORE LAST ORDER BANNER */}
-      {cart.length === 0 && restorableOrder && (
-        <div className="max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-4">
-          <div
-            className="rounded-2xl p-3 border flex items-center justify-between gap-3"
-            style={{
-              backgroundColor: themeColors.card,
-              borderColor: themeColors.border,
-            }}
-          >
-            <span className="text-xs font-bold">
-              هل ترغب في إعادة تعبئة أصناف فاتورتك السابقة؟
-            </span>
-            <button
-              type="button"
-              onClick={restoreLastOrder}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold transition shrink-0"
-              style={{
-                backgroundColor: themeColors.accentSoft,
-                color: themeColors.accent,
-              }}
+      {/* ==================== MENU ITEMS CONTENT ==================== */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-7">
+        {filteredItems.length === 0 ? (
+          <div className="text-center py-14 space-y-3">
+            <UtensilsCrossed
+              className="w-12 h-12 mx-auto opacity-40"
+              style={{ color: palette.mutedText }}
+            />
+            <p
+              className="font-bold text-sm"
+              style={{ color: palette.mutedText }}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>استعادة السلة</span>
-            </button>
+              لا توجد أصناف مطابقة لبحثك حالياً
+            </p>
           </div>
-        </div>
-      )}
+        ) : viewMode === "cards" ? (
+          /* ---------- MODE 1: CARDS GRID ---------- */
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            {filteredItems.map((item) => {
+              const available = isItemEffectivelyAvailable(item);
+              const priceInfo = getItemPriceDisplayInfo(item);
+              const plainLine = !priceInfo.hasOptions
+                ? getPlainCartLine(item.id)
+                : null;
+              const totalQty = getItemTotalQty(item.id);
 
-      {/* MENU CATEGORIES & ITEMS */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 py-6 sm:py-8 space-y-8">
-        {categories.length === 0 ? (
-          <EmptyStateCard
-            icon={UtensilsCrossed}
-            title="القائمة قيد التحديث"
-            description="لم تتم إضافة أصناف في هذا المنيو بعد. تفضل بالعودة قريباً."
-          />
-        ) : (
-          categories.map((cat) => {
-            const catItems = filteredItems.filter(
-              (i) => i.category_id === cat.id
-            );
-            if (catItems.length === 0) return null;
-
-            return (
-              <section
-                key={cat.id}
-                id={`cat-${cat.id}`}
-                className="scroll-mt-40 space-y-3.5"
-              >
+              return (
                 <div
-                  className="flex items-baseline justify-between border-b pb-2"
-                  style={{ borderColor: themeColors.border }}
+                  key={item.id}
+                  onClick={() => openItemDetail(item)}
+                  style={{
+                    backgroundColor: palette.card,
+                    borderColor: palette.border,
+                  }}
+                  className={cn(
+                    "group cursor-pointer rounded-2xl overflow-hidden border shadow-sm hover:shadow-xl transition-all flex flex-col",
+                    !available && "opacity-65"
+                  )}
                 >
-                  <div className="min-w-0">
-                    <h2 className="font-display text-xl sm:text-2xl font-black">
-                      {cat.name}
-                    </h2>
-                    {cat.description && (
-                      <p
-                        className="text-xs mt-0.5"
-                        style={{ color: themeColors.mutedText }}
+                  <div className="relative h-48 bg-slate-200 dark:bg-navy-900 overflow-hidden">
+                    {item.image_url ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={item.image_url}
+                        alt={item.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-400">
+                        <UtensilsCrossed className="w-10 h-10 opacity-40" />
+                      </div>
+                    )}
+
+                    {item.badges?.length > 0 && (
+                      <div className="absolute top-3 right-3 flex flex-wrap gap-1.5">
+                        {item.badges.map((b) => (
+                          <span
+                            key={b}
+                            className={cn(
+                              "px-2.5 py-0.5 rounded-full text-[11px] font-extrabold shadow",
+                              BADGE_STYLES[b]
+                            )}
+                          >
+                            {arDictionary.badges[b]}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {totalQty > 0 && (
+                      <span
+                        className="absolute top-3 left-3 min-w-[24px] h-[24px] px-1.5 rounded-full text-xs font-black shadow flex items-center justify-center"
+                        style={{
+                          backgroundColor: palette.accent,
+                          color: palette.buttonText,
+                        }}
                       >
-                        {cat.description}
-                      </p>
+                        {totalQty}
+                      </span>
                     )}
                   </div>
-                  <span
-                    className="text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0"
-                    style={{
-                      backgroundColor: themeColors.accentSoft,
-                      color: themeColors.accent,
-                    }}
-                  >
-                    {catItems.length} أصناف
-                  </span>
-                </div>
 
-                {/* VIEW MODE: CARDS (True 1:1 square product cards, 2 cols on mobile, 3 on desktop) */}
-                {viewMode === "cards" && (
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4">
-                    {catItems.map((item) => {
-                      const unavailable =
-                        !item.is_available ||
-                        item.badges.includes("unavailable");
-                      const qty = getQty(item.id);
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-3.5">
+                    <div className="space-y-1">
+                      <h3 className="font-extrabold text-base leading-snug">
+                        {item.name}
+                      </h3>
+                      {(item.ingredients || item.description) && (
+                        <p
+                          className="text-xs line-clamp-2 leading-relaxed"
+                          style={{ color: palette.mutedText }}
+                        >
+                          {item.ingredients || item.description}
+                        </p>
+                      )}
+                    </div>
 
-                      return (
-                        <div
-                          key={item.id}
-                          className={cn(
-                            "group rounded-2xl overflow-hidden border flex flex-col shadow-sm transition",
-                            unavailable && "opacity-65 grayscale-[40%]"
+                    <div
+                      className="flex items-center justify-between gap-2 pt-2.5 border-t"
+                      style={{ borderColor: palette.border }}
+                    >
+                      <div>
+                        {priceInfo.startingFrom && (
+                          <span
+                            className="block text-[11px] font-bold leading-tight"
+                            style={{ color: palette.mutedText }}
+                          >
+                            يبدأ من
+                          </span>
+                        )}
+                        <span
+                          className="text-base sm:text-lg font-extrabold"
+                          style={{ color: palette.accent }}
+                        >
+                          {formatPrice(
+                            priceInfo.displayPrice,
+                            liveTenant.currency
                           )}
+                        </span>
+                        {priceInfo.originalPrice && (
+                          <span
+                            className="text-xs line-through mr-2"
+                            style={{ color: palette.mutedText }}
+                          >
+                            {formatPrice(
+                              priceInfo.originalPrice,
+                              liveTenant.currency
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      {!available ? (
+                        <span className="px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 text-xs font-bold">
+                          غير متوفر
+                        </span>
+                      ) : plainLine ? (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-2 rounded-xl p-1"
+                          style={{ backgroundColor: palette.surface }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCartLineQty(plainLine.cartLineId, -1)
+                            }
+                            aria-label="إنقاص"
+                            className="p-1.5 rounded-lg shadow-sm"
+                            style={{ backgroundColor: palette.card }}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-extrabold min-w-[1.25rem] text-center">
+                            {plainLine.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCartLineQty(plainLine.cartLineId, 1)
+                            }
+                            aria-label="زيادة"
+                            className="p-1.5 rounded-lg"
+                            style={{
+                              backgroundColor: palette.accent,
+                              color: palette.buttonText,
+                            }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (priceInfo.hasOptions) {
+                              openItemDetail(item);
+                            } else {
+                              quickAddPlainItem(item);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold shadow transition hover:opacity-95 active:scale-[0.98]"
                           style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
+                            backgroundColor: palette.accent,
+                            color: palette.buttonText,
                           }}
                         >
-                          {/* True 1:1 Square Product Image */}
-                          <div
-                            onClick={() => openItemDetail(item)}
-                            className="aspect-square w-full relative cursor-pointer overflow-hidden"
-                          >
-                            {item.image_url ? (
-                              <Image
-                                src={item.image_url}
-                                alt={item.name}
-                                fill
-                                loading="lazy"
-                                className="object-cover group-hover:scale-105 transition-transform duration-300"
-                              />
-                            ) : (
-                              <DishArtFallback
-                                name={item.name}
-                                themeColors={themeColors}
-                              />
-                            )}
-                            {unavailable ? (
-                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600/90 text-white backdrop-blur-sm">
-                                🚫 غير متوفر
-                              </span>
-                            ) : (
-                              item.badges.length > 0 && (
-                                <span
-                                  className="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold backdrop-blur-md"
-                                  style={{
-                                    backgroundColor: themeColors.primary,
-                                    color: themeColors.primaryButtonText,
-                                  }}
-                                >
-                                  {BADGE_META[item.badges[0]]?.label ||
-                                    item.badges[0]}
-                                </span>
-                              )
-                            )}
-                          </div>
-
-                          <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between gap-2.5">
-                            <div
-                              onClick={() => openItemDetail(item)}
-                              className="cursor-pointer space-y-1 min-w-0"
-                            >
-                              <h3 className="font-extrabold text-xs sm:text-base leading-snug line-clamp-2">
-                                {item.name}
-                              </h3>
-                              {(item.ingredients || item.description) && (
-                                <p
-                                  className="text-[11px] sm:text-xs line-clamp-2 leading-relaxed"
-                                  style={{ color: themeColors.mutedText }}
-                                >
-                                  {item.ingredients || item.description}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                              <div className="flex flex-col min-w-0">
-                                <span
-                                  className="font-black text-xs sm:text-base truncate"
-                                  style={{ color: themeColors.accent }}
-                                >
-                                  {formatPrice(item.price, tenant.currency)}
-                                </span>
-                                {item.original_price &&
-                                  item.original_price > item.price && (
-                                    <span className="text-[10px] line-through opacity-55">
-                                      {formatPrice(
-                                        item.original_price,
-                                        tenant.currency
-                                      )}
-                                    </span>
-                                  )}
-                              </div>
-
-                              {!unavailable &&
-                                (qty === 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => addToCart(item)}
-                                    className="inline-flex items-center justify-center gap-1 rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition hover:brightness-110 min-h-[36px]"
-                                    style={{
-                                      backgroundColor: themeColors.accent,
-                                      color: themeColors.buttonText,
-                                    }}
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>أضف</span>
-                                  </button>
-                                ) : (
-                                  <div
-                                    className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-2 py-1 border min-h-[36px]"
-                                    style={{
-                                      backgroundColor: themeColors.accentSoft,
-                                      borderColor: themeColors.accent,
-                                    }}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => updateQty(item.id, -1)}
-                                      className="p-1"
-                                      style={{ color: themeColors.accent }}
-                                      aria-label="إنقاص الكمية"
-                                    >
-                                      <Minus className="w-3.5 h-3.5" />
-                                    </button>
-                                    <span className="text-xs font-black min-w-[14px] text-center">
-                                      {qty}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => updateQty(item.id, 1)}
-                                      className="p-1"
-                                      style={{ color: themeColors.accent }}
-                                      aria-label="زيادة الكمية"
-                                    >
-                                      <Plus className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                ))}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{priceInfo.ctaLabel}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                )}
+                </div>
+              );
+            })}
+          </div>
+        ) : viewMode === "list" ? (
+          /* ---------- MODE 2: COMPACT LIST ---------- */
+          <div className="space-y-3">
+            {filteredItems.map((item) => {
+              const available = isItemEffectivelyAvailable(item);
+              const priceInfo = getItemPriceDisplayInfo(item);
+              const plainLine = !priceInfo.hasOptions
+                ? getPlainCartLine(item.id)
+                : null;
 
-                {/* VIEW MODE: HORIZONTAL LIST WITH LARGE PRODUCT IMAGE */}
-                {viewMode === "list" && (
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => openItemDetail(item)}
+                  style={{
+                    backgroundColor: palette.card,
+                    borderColor: palette.border,
+                  }}
+                  className={cn(
+                    "cursor-pointer flex items-center gap-3.5 p-3 rounded-2xl border transition hover:shadow-md",
+                    !available && "opacity-65"
+                  )}
+                >
+                  <div className="w-20 h-20 rounded-xl overflow-hidden bg-slate-200 dark:bg-navy-900 shrink-0">
+                    {item.image_url ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={item.image_url}
+                        alt={item.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-400">
+                        <UtensilsCrossed className="w-6 h-6 opacity-40" />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-extrabold text-sm sm:text-base truncate">
+                        {item.name}
+                      </h3>
+                      {item.badges?.map((b) => (
+                        <span
+                          key={b}
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-bold",
+                            BADGE_STYLES[b]
+                          )}
+                        >
+                          {arDictionary.badges[b]}
+                        </span>
+                      ))}
+                    </div>
+                    {(item.ingredients || item.description) && (
+                      <p
+                        className="text-xs truncate"
+                        style={{ color: palette.mutedText }}
+                      >
+                        {item.ingredients || item.description}
+                      </p>
+                    )}
+                    <div className="flex items-baseline gap-1.5">
+                      {priceInfo.startingFrom && (
+                        <span
+                          className="text-[11px] font-bold"
+                          style={{ color: palette.mutedText }}
+                        >
+                          يبدأ من
+                        </span>
+                      )}
+                      <span
+                        className="font-extrabold text-sm"
+                        style={{ color: palette.accent }}
+                      >
+                        {formatPrice(
+                          priceInfo.displayPrice,
+                          liveTenant.currency
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  {available && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="shrink-0"
+                    >
+                      {plainLine ? (
+                        <div
+                          className="inline-flex items-center gap-1.5 rounded-xl p-1"
+                          style={{ backgroundColor: palette.surface }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCartLineQty(plainLine.cartLineId, -1)
+                            }
+                            className="p-1.5 rounded-lg"
+                            style={{ backgroundColor: palette.card }}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-extrabold px-1">
+                            {plainLine.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCartLineQty(plainLine.cartLineId, 1)
+                            }
+                            className="p-1.5 rounded-lg"
+                            style={{
+                              backgroundColor: palette.accent,
+                              color: palette.buttonText,
+                            }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (priceInfo.hasOptions) {
+                              openItemDetail(item);
+                            } else {
+                              quickAddPlainItem(item);
+                            }
+                          }}
+                          className="px-3 py-2 rounded-xl text-xs font-extrabold transition hover:scale-105 flex items-center gap-1"
+                          style={{
+                            backgroundColor: palette.accent,
+                            color: palette.buttonText,
+                          }}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{priceInfo.ctaLabel}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* ---------- MODE 3: CLASSIC TEXT MENU ---------- */
+          <div
+            className="rounded-3xl p-5 sm:p-8 border shadow-sm space-y-7"
+            style={{
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+            }}
+          >
+            {(activeCategory === "all"
+              ? sortedCategories
+              : sortedCategories.filter((c) => c.id === activeCategory)
+            ).map((cat) => {
+              const catItems = filteredItems.filter(
+                (i) => i.category_id === cat.id
+              );
+              if (catItems.length === 0) return null;
+              return (
+                <div key={cat.id} className="space-y-3.5">
+                  <div
+                    className="border-b-2 pb-2 flex items-center justify-between"
+                    style={{ borderColor: palette.accent }}
+                  >
+                    <h3 className="text-lg font-extrabold">{cat.name}</h3>
+                    {cat.description && (
+                      <span
+                        className="text-xs"
+                        style={{ color: palette.mutedText }}
+                      >
+                        {cat.description}
+                      </span>
+                    )}
+                  </div>
                   <div className="space-y-3">
                     {catItems.map((item) => {
-                      const unavailable =
-                        !item.is_available ||
-                        item.badges.includes("unavailable");
-                      const qty = getQty(item.id);
+                      const available = isItemEffectivelyAvailable(item);
+                      const priceInfo = getItemPriceDisplayInfo(item);
                       return (
                         <div
                           key={item.id}
+                          onClick={() => openItemDetail(item)}
                           className={cn(
-                            "group rounded-2xl p-3 sm:p-3.5 border flex items-stretch gap-3 sm:gap-4 shadow-sm transition",
-                            unavailable && "opacity-65 grayscale-[40%]"
+                            "cursor-pointer py-2 flex items-start justify-between gap-3 group",
+                            !available && "opacity-55"
                           )}
-                          style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
-                          }}
                         >
-                          {/* Significantly Larger List Image (96px -> 128px) */}
-                          <div
-                            onClick={() => openItemDetail(item)}
-                            className="w-24 h-24 sm:w-32 sm:h-32 rounded-2xl overflow-hidden shrink-0 relative cursor-pointer"
-                          >
-                            {item.image_url ? (
-                              <Image
-                                src={item.image_url}
-                                alt={item.name}
-                                fill
-                                loading="lazy"
-                                className="object-cover group-hover:scale-105 transition-transform duration-300"
-                              />
-                            ) : (
-                              <DishArtFallback
-                                name={item.name}
-                                themeColors={themeColors}
-                              />
-                            )}
-                          </div>
-
-                          <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                            <div
-                              onClick={() => openItemDetail(item)}
-                              className="cursor-pointer space-y-1"
-                            >
-                              <div className="flex flex-wrap items-center gap-1">
-                                {unavailable && (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-500/15 text-rose-400 border-rose-500/30">
-                                    🚫 غير متوفر
-                                  </span>
-                                )}
-                                {item.badges
-                                  .filter((b) => b !== "unavailable")
-                                  .map((b) => (
-                                    <span
-                                      key={b}
-                                      className={cn(
-                                        "px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                                        BADGE_META[b]?.className
-                                      )}
-                                    >
-                                      {BADGE_META[b]?.label || b}
-                                    </span>
-                                  ))}
-                              </div>
-
-                              <h3 className="font-extrabold text-sm sm:text-base leading-snug">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-baseline gap-2">
+                              <span className="font-extrabold text-sm sm:text-base">
                                 {item.name}
-                              </h3>
-
-                              {(item.ingredients || item.description) && (
-                                <p
-                                  className="text-xs line-clamp-2 leading-relaxed"
-                                  style={{ color: themeColors.mutedText }}
-                                >
-                                  {item.ingredients || item.description}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 pt-0.5">
-                              <div className="flex items-baseline gap-2">
-                                <span
-                                  className="font-black text-sm sm:text-base"
-                                  style={{ color: themeColors.accent }}
-                                >
-                                  {formatPrice(item.price, tenant.currency)}
-                                </span>
-                                {item.original_price &&
-                                  item.original_price > item.price && (
-                                    <span className="text-xs line-through opacity-55">
-                                      {formatPrice(
-                                        item.original_price,
-                                        tenant.currency
-                                      )}
-                                    </span>
-                                  )}
-                              </div>
-
-                              {!unavailable &&
-                                (qty === 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => addToCart(item)}
-                                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition hover:brightness-110 min-h-[38px]"
-                                    style={{
-                                      backgroundColor: themeColors.accent,
-                                      color: themeColors.buttonText,
-                                    }}
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>أضف</span>
-                                  </button>
-                                ) : (
-                                  <div
-                                    className="inline-flex items-center gap-2 rounded-xl px-2.5 py-1.5 border min-h-[38px]"
-                                    style={{
-                                      backgroundColor: themeColors.accentSoft,
-                                      borderColor: themeColors.accent,
-                                    }}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => updateQty(item.id, -1)}
-                                      className="p-0.5"
-                                      style={{ color: themeColors.accent }}
-                                      aria-label="إنقاص الكمية"
-                                    >
-                                      <Minus className="w-4 h-4" />
-                                    </button>
-                                    <span className="text-xs sm:text-sm font-black min-w-[16px] text-center">
-                                      {qty}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => updateQty(item.id, 1)}
-                                      className="p-0.5"
-                                      style={{ color: themeColors.accent }}
-                                      aria-label="زيادة الكمية"
-                                    >
-                                      <Plus className="w-4 h-4" />
-                                    </button>
-                                  </div>
-                                ))}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* VIEW MODE: CLASSIC PAPER-INSPIRED MENU */}
-                {viewMode === "classic" && (
-                  <div
-                    className="rounded-3xl p-4 sm:p-6 border divide-y"
-                    style={{
-                      backgroundColor: themeColors.card,
-                      borderColor: themeColors.border,
-                    }}
-                  >
-                    {catItems.map((item) => {
-                      const unavailable =
-                        !item.is_available ||
-                        item.badges.includes("unavailable");
-                      const qty = getQty(item.id);
-                      return (
-                        <div
-                          key={item.id}
-                          className={cn(
-                            "py-3.5 first:pt-1 last:pb-1 flex items-center justify-between gap-3",
-                            unavailable && "opacity-60"
-                          )}
-                          style={{ borderColor: themeColors.border }}
-                        >
-                          <div
-                            onClick={() => openItemDetail(item)}
-                            className="cursor-pointer min-w-0 flex-1 space-y-0.5"
-                          >
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="font-black text-sm sm:text-base">
-                                {item.name}
-                              </h3>
-                              {unavailable && (
-                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400 font-bold">
-                                  غير متوفر
-                                </span>
-                              )}
+                              </span>
+                              <span
+                                className="flex-1 border-b border-dotted"
+                                style={{ borderColor: palette.border }}
+                              />
                             </div>
                             {(item.ingredients || item.description) && (
                               <p
-                                className="text-xs"
-                                style={{ color: themeColors.mutedText }}
+                                className="text-xs mt-0.5"
+                                style={{ color: palette.mutedText }}
                               >
                                 {item.ingredients || item.description}
                               </p>
                             )}
                           </div>
-
                           <div className="flex items-center gap-2.5 shrink-0">
                             <span
-                              className="font-black text-sm sm:text-base"
-                              style={{ color: themeColors.accent }}
+                              className="font-extrabold text-xs sm:text-sm"
+                              style={{ color: palette.accent }}
                             >
-                              {formatPrice(item.price, tenant.currency)}
+                              {priceInfo.startingFrom ? "يبدأ من " : ""}
+                              {formatPrice(
+                                priceInfo.displayPrice,
+                                liveTenant.currency
+                              )}
                             </span>
-                            {!unavailable &&
-                              (qty === 0 ? (
-                                <button
-                                  type="button"
-                                  onClick={() => addToCart(item)}
-                                  className="px-3 py-2 rounded-xl text-xs font-bold border transition min-h-[38px]"
-                                  style={{
-                                    borderColor: themeColors.accent,
-                                    color: themeColors.accent,
-                                  }}
-                                >
-                                  + أضف
-                                </button>
-                              ) : (
-                                <div
-                                  className="inline-flex items-center gap-2 rounded-xl px-2 py-1 border min-h-[38px]"
-                                  style={{
-                                    backgroundColor: themeColors.accentSoft,
-                                    borderColor: themeColors.accent,
-                                  }}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => updateQty(item.id, -1)}
-                                    className="p-0.5"
-                                    style={{ color: themeColors.accent }}
-                                  >
-                                    <Minus className="w-3.5 h-3.5" />
-                                  </button>
-                                  <span className="text-xs font-black">{qty}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => updateQty(item.id, 1)}
-                                    className="p-0.5"
-                                    style={{ color: themeColors.accent }}
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              ))}
+                            {available && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (priceInfo.hasOptions) {
+                                    openItemDetail(item);
+                                  } else {
+                                    quickAddPlainItem(item);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold"
+                                style={{
+                                  backgroundColor: palette.accent,
+                                  color: palette.buttonText,
+                                }}
+                              >
+                                {priceInfo.hasOptions
+                                  ? priceInfo.ctaLabel
+                                  : "+"}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                )}
-              </section>
-            );
-          })
-        )}
-
-        {filteredItems.length === 0 && items.length > 0 && (
-          <EmptyStateCard
-            icon={Search}
-            title="لا توجد نتائج مطابقة لبحثك"
-            description="جرّب البحث بكلمة أخرى أو إعادة ضبط الفلتر لعرض كامل القائمة."
-            action={
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch("");
-                  setBadgeFilter("all");
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold"
-                style={{
-                  backgroundColor: themeColors.accent,
-                  color: themeColors.buttonText,
-                }}
-              >
-                إعادة ضبط الفلترة
-              </button>
-            }
-          />
+                </div>
+              );
+            })}
+          </div>
         )}
       </main>
 
-      {/* PROFESSIONAL TENANT & MENUZ BRANDED FOOTER */}
+      {/* ==================== BOTTOM BRANDING FOOTER (ZERO EXCESS GAP) ==================== */}
       <footer
-        className="border-t mt-8"
+        className={cn(
+          "border-t pt-6 sm:pt-8 transition-all",
+          cartCount > 0 || restorableOrder
+            ? "pb-[calc(5.75rem+env(safe-area-inset-bottom))]"
+            : "pb-[calc(1.5rem+env(safe-area-inset-bottom))]"
+        )}
         style={{
-          backgroundColor: themeColors.surface,
-          borderColor: themeColors.border,
+          backgroundColor: palette.surface,
+          borderColor: palette.border,
         }}
       >
-        <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-8 sm:py-10 space-y-6 sm:space-y-8">
-          {/* Electronic Wallets Strip */}
-          {wallets.length > 0 && (
-            <div
-              className="rounded-3xl p-4 sm:p-6 border space-y-4"
-              style={{
-                backgroundColor: themeColors.card,
-                borderColor: themeColors.border,
-              }}
-            >
-              <div className="flex items-center gap-2">
-                <WalletIcon
-                  className="w-5 h-5"
-                  style={{ color: themeColors.accent }}
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-5 text-center sm:text-right">
+          <div className="flex items-center gap-3">
+            {liveTenant.logo_url && (
+              <div className="w-10 h-10 rounded-xl p-1 bg-white/95 border border-slate-200/70 dark:border-white/15 flex items-center justify-center shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={liveTenant.logo_url}
+                  alt={liveTenant.name_ar}
+                  className="w-full h-full object-contain"
                 />
-                <h3 className="font-extrabold text-sm sm:text-base">
-                  المحافظ الإلكترونية المتاحة للدفع
-                </h3>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {wallets.map((w) => (
-                  <div
-                    key={w.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl p-3 border"
-                    style={{
-                      backgroundColor: themeColors.surface,
-                      borderColor: themeColors.border,
-                    }}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {w.logo_url ? (
-                        <Image
-                          src={w.logo_url}
-                          alt={w.name}
-                          width={36}
-                          height={36}
-                          className="rounded-xl object-contain shrink-0"
-                        />
-                      ) : (
-                        <div
-                          className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-                          style={{
-                            backgroundColor: themeColors.accentSoft,
-                            color: themeColors.accent,
-                          }}
-                        >
-                          <WalletIcon className="w-4 h-4" />
-                        </div>
-                      )}
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold truncate">{w.name}</p>
-                        <p
-                          dir="ltr"
-                          className="text-xs font-mono truncate"
-                          style={{ color: themeColors.accent }}
-                        >
-                          {w.account_number}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText(w.account_number, w.id, `رقم محفظة ${w.name}`)
-                      }
-                      className="p-2 rounded-xl transition shrink-0"
-                      style={{
-                        backgroundColor: themeColors.accentSoft,
-                        color: themeColors.accent,
-                      }}
-                      title="نسخ رقم المحفظة"
-                    >
-                      {copiedId === w.id ? (
-                        <Check className="w-4 h-4" />
-                      ) : (
-                        <Copy className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Tenant info + Bottom Social Icons */}
-          <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
-            <div className="flex items-center gap-3.5">
-              {tenant.logo_url && (
-                <Image
-                  src={tenant.logo_url}
-                  alt={tenant.name_ar}
-                  width={50}
-                  height={50}
-                  className="rounded-2xl object-cover border"
-                  style={{ borderColor: themeColors.accent }}
-                />
-              )}
-              <div>
-                <h4 className="font-black text-base sm:text-lg">{tenant.name_ar}</h4>
-                {tenant.address && (
-                  <p className="text-xs" style={{ color: themeColors.mutedText }}>
-                    {tenant.address}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <TenantSocialIcons tenant={tenant} themeColors={themeColors} />
-              <PwaInstallButton
-                variant="outline"
-                appTitle={tenant.name_ar}
-                tenantId={tenant.id}
-                tenantSlug={tenant.slug}
-                label="تثبيت التطبيق"
-              />
-            </div>
-          </div>
-
-          {/* MENUZ Branded Signature Block */}
-          <div
-            className="rounded-3xl p-4 sm:p-5 border flex flex-col sm:flex-row items-center justify-between gap-4"
-            style={{
-              backgroundColor: themeColors.card,
-              borderColor: themeColors.border,
-            }}
-          >
-            <div className="flex flex-col sm:flex-row items-center gap-3.5 text-center sm:text-right">
-              <MenuzLogo height={36} />
-              <div className="space-y-0.5">
-                <p
-                  className="font-display font-black text-sm"
-                  style={{ color: themeColors.accent }}
-                >
-                  امسح.. اطلب.. واستمتع
-                </p>
-                <p className="text-xs font-bold">
-                  القائمة الرقمية الذكية.. لتجربة فريدة
-                </p>
-                <p className="text-[11px]" style={{ color: themeColors.mutedText }}>
-                  تصفح فوري وسهل من جوالك، مع سلة طلبات ذكية وتجربة ضيافة عصرية.
-                </p>
-              </div>
-            </div>
-
-            <Link
-              href="/"
-              className="shrink-0 inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold transition hover:brightness-110"
-              style={{
-                backgroundColor: themeColors.primary,
-                color: themeColors.primaryButtonText,
-              }}
-            >
-              <Home className="w-3.5 h-3.5" />
-              <span>منصة مينوز</span>
-            </Link>
-          </div>
-
-          <div
-            className="pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-4 text-xs"
-            style={{
-              borderColor: themeColors.border,
-              color: themeColors.mutedText,
-            }}
-          >
-            <div className="flex items-center gap-3 text-center sm:text-right">
-              <SamerzLogo size={28} className="shrink-0" />
-              <p className="font-semibold">
-                فكرة وتصميم وبرمجة شركة سامرز للحلول الذكية 776951100 - جميع
-                الحقوق محفوظة © 2027
+            )}
+            <div className="space-y-0.5">
+              <p className="text-sm font-extrabold">{liveTenant.name_ar}</p>
+              <p className="text-xs" style={{ color: palette.mutedText }}>
+                نتمنى لكم وجبة شهية وتجربة ممتعة
               </p>
             </div>
+          </div>
 
+          <div className="flex flex-wrap items-center justify-center gap-4">
             <Link
-              href="/login"
-              className="inline-flex items-center gap-1 opacity-70 hover:opacity-100 transition shrink-0"
-              title="دخول لوحة الإدارة"
+              href="/"
+              className="flex items-center gap-2 hover:opacity-80 transition"
             >
-              <Lock className="w-3 h-3" />
-              <span>الإدارة</span>
+              <MenuzLogo height={26} />
+              <div className="text-right">
+                <p
+                  className="text-[11px] font-bold"
+                  style={{ color: palette.mutedText }}
+                >
+                  مشغّل بواسطة منصة مينوز
+                </p>
+                <p className="text-[10px]" style={{ color: palette.accent }}>
+                  احصل على منيو مطعمك الآن
+                </p>
+              </div>
+            </Link>
+            <span
+              className="hidden sm:inline opacity-30"
+              style={{ color: palette.mutedText }}
+            >
+              |
+            </span>
+            <Link
+              href="/about"
+              className="flex items-center gap-2 hover:opacity-80 transition"
+            >
+              <SamerzLogo size={26} />
+              <span
+                className="text-[11px] font-semibold"
+                style={{ color: palette.mutedText }}
+              >
+                تطوير شركة سامرز للحلول الذكية
+              </span>
             </Link>
           </div>
         </div>
       </footer>
 
-      {/* FLOATING LIVE CART BAR (Safe-area aware) */}
-      <AnimatePresence>
-        {cartCount > 0 && !cartOpen && (
-          <motion.div
-            initial={{ y: 80, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: 80, opacity: 0 }}
-            className="fixed bottom-[calc(0.85rem+env(safe-area-inset-bottom))] inset-x-3.5 sm:inset-x-4 z-40 max-w-xl mx-auto"
+      {/* ==================== FLOATING CART / REORDER BAR ==================== */}
+      {cartCount > 0 ? (
+        <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-3.5 z-40 max-w-lg mx-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setCheckoutStep("cart");
+              setCartOpen(true);
+            }}
+            className="w-full flex items-center justify-between gap-3 rounded-2xl px-4 sm:px-5 py-3.5 shadow-2xl font-extrabold transition hover:scale-[1.01] active:scale-[0.99]"
+            style={{
+              backgroundColor: palette.accent,
+              color: palette.buttonText,
+            }}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-xl bg-black/20 flex items-center justify-center text-xs font-black">
+                {cartCount}
+              </span>
+              <span className="text-sm">عرض سلة الطلبات</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm sm:text-base">
+                {formatPrice(cartTotal, liveTenant.currency)}
+              </span>
+              <ShoppingBag className="w-4 h-4" />
+            </div>
+          </button>
+        </div>
+      ) : restorableOrder ? (
+        <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-3.5 z-40 max-w-md mx-auto">
+          <div
+            className="flex items-center justify-between gap-2 rounded-2xl px-4 py-2.5 shadow-xl border backdrop-blur-md"
+            style={{
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+              color: palette.text,
+            }}
           >
             <button
               type="button"
-              onClick={() => {
-                setInvoiceStep(false);
-                setCartOpen(true);
-              }}
-              className="w-full rounded-2xl px-4 sm:px-5 py-3.5 sm:py-4 shadow-2xl flex items-center justify-between gap-3 hover:brightness-110 transition"
-              style={{
-                backgroundColor: themeColors.accent,
-                color: themeColors.buttonText,
-              }}
+              onClick={handleRestorePreviousOrder}
+              className="flex-1 inline-flex items-center gap-2 text-xs font-extrabold text-right"
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-black/20 text-white flex items-center justify-center font-black text-sm shrink-0">
-                  {cartCount}
-                </span>
-                <div className="text-right min-w-0">
-                  <p className="font-extrabold text-sm truncate">عرض سلة الطلبات</p>
-                  <p className="text-[11px] opacity-85 truncate">
-                    اضغط لمراجعة الطلب وتجهيز الفاتورة
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 font-black text-sm sm:text-base shrink-0">
-                <span>{formatPrice(cartTotal, tenant.currency)}</span>
-                <ShoppingBag className="w-5 h-5" />
-              </div>
+              <RotateCcw
+                className="w-4 h-4 shrink-0"
+                style={{ color: palette.accent }}
+              />
+              <span>استعادة السلة السابقة للتعديل أو إعادة الإرسال</span>
             </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ITEM DETAIL BOTTOM SHEET / MODAL */}
-      <AnimatePresence>
-        {selectedItem && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setSelectedItem(null)}
-            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
-          >
-            <motion.div
-              initial={{ y: 50, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 50, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl border max-h-[90dvh] overflow-y-auto pb-[env(safe-area-inset-bottom)]"
-              style={{
-                backgroundColor: themeColors.card,
-                color: themeColors.text,
-                borderColor: themeColors.border,
-              }}
+            <button
+              type="button"
+              onClick={() => setRestorableOrder(null)}
+              aria-label="إخفاء"
+              className="p-1 rounded-lg opacity-60 hover:opacity-100"
             >
-              <div className="relative h-56 sm:h-64 w-full">
-                {selectedItem.image_url ? (
-                  <Image
-                    src={selectedItem.image_url}
-                    alt={selectedItem.name}
-                    fill
-                    className="object-cover"
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ==================== ITEM CUSTOMIZATION / DETAIL BOTTOM SHEET ==================== */}
+      <ItemOptionsSheet
+        item={selectedItem}
+        currency={liveTenant.currency}
+        palette={palette}
+        onClose={() => setSelectedItem(null)}
+        onAddConfiguredItem={addConfiguredToCart}
+      />
+
+      {/* ==================== STORY MODAL ==================== */}
+      <AnimatePresence>
+        {storyOpen && liveTenant.story && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setStoryOpen(false)}
+              className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              style={{
+                backgroundColor: palette.card,
+                color: palette.text,
+                borderColor: palette.border,
+              }}
+              className="relative w-full max-w-lg rounded-3xl p-6 sm:p-8 border shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Sparkles
+                    className="w-5 h-5"
+                    style={{ color: palette.accent }}
                   />
-                ) : (
-                  <DishArtFallback
-                    name={selectedItem.name}
-                    themeColors={themeColors}
-                  />
-                )}
+                  <h3 className="text-xl font-extrabold">
+                    قصة {liveTenant.name_ar}
+                  </h3>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedItem(null)}
-                  className="absolute top-4 left-4 p-2 rounded-full bg-black/50 text-white hover:bg-black/70"
-                  aria-label="إغلاق"
+                  onClick={() => setStoryOpen(false)}
+                  className="p-2 rounded-xl hover:opacity-75"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="p-5 sm:p-6 space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black">
-                      {selectedItem.name}
-                    </h3>
-                    {selectedItem.ingredients && (
-                      <p
-                        className="text-sm mt-1"
-                        style={{ color: themeColors.mutedText }}
-                      >
-                        {selectedItem.ingredients}
-                      </p>
-                    )}
-                  </div>
-                  <span
-                    className="text-lg sm:text-xl font-black shrink-0"
-                    style={{ color: themeColors.accent }}
-                  >
-                    {formatPrice(selectedItem.price, tenant.currency)}
-                  </span>
-                </div>
-                {selectedItem.description && (
-                  <p
-                    className="text-sm leading-relaxed"
-                    style={{ color: themeColors.mutedText }}
-                  >
-                    {selectedItem.description}
-                  </p>
-                )}
-
-                {selectedItem.is_available &&
-                !selectedItem.badges.includes("unavailable") ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      addToCart(selectedItem);
-                      setSelectedItem(null);
-                    }}
-                    className="w-full rounded-2xl py-3.5 text-sm font-extrabold transition hover:brightness-110"
-                    style={{
-                      backgroundColor: themeColors.accent,
-                      color: themeColors.buttonText,
-                    }}
-                  >
-                    أضف للسلة — {formatPrice(selectedItem.price, tenant.currency)}
-                  </button>
-                ) : (
-                  <div className="rounded-2xl py-3 text-center text-sm font-bold bg-rose-500/15 text-rose-400">
-                    🚫 هذا الصنف غير متوفر حالياً
-                  </div>
-                )}
-              </div>
+              <p
+                className="text-sm leading-loose whitespace-pre-line"
+                style={{ color: palette.mutedText }}
+              >
+                {liveTenant.story}
+              </p>
             </motion.div>
-          </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
-      {/* SLIDE-OVER CART & LOCAL INVOICE DRAWER */}
+      {/* ==================== CART & CHECKOUT DRAWER ==================== */}
       <AnimatePresence>
         {cartOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setCartOpen(false)}
-            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end"
-          >
-            <motion.aside
+          <div className="fixed inset-0 z-50 flex justify-end">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setCartOpen(false)}
+              className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            />
+            <motion.div
               initial={{ x: "-100%" }}
               animate={{ x: 0 }}
               exit={{ x: "-100%" }}
-              transition={{ type: "spring", damping: 28, stiffness: 280 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md h-[100dvh] border-r flex flex-col shadow-2xl"
+              transition={{ type: "spring", damping: 28, stiffness: 260 }}
               style={{
-                backgroundColor: themeColors.background,
-                color: themeColors.text,
-                borderColor: themeColors.border,
+                backgroundColor: palette.card,
+                color: palette.text,
               }}
+              className="relative w-full max-w-md h-full flex flex-col shadow-2xl"
             >
-              {/* Cart Header */}
+              {/* Drawer Header */}
               <div
-                className="p-4 sm:p-5 pt-[calc(1rem+env(safe-area-inset-top))] border-b flex items-center justify-between gap-2"
-                style={{ borderColor: themeColors.border }}
+                className="p-4 sm:p-5 border-b flex items-center justify-between"
+                style={{ borderColor: palette.border }}
               >
-                <div className="flex items-center gap-3">
-                  <MenuzLogo height={28} />
-                  <h2 className="text-base sm:text-lg font-black">
-                    {invoiceStep ? "تجهيز الفاتورة" : "سلة الطلبات"}
-                  </h2>
+                <div className="flex items-center gap-2.5">
+                  <ShoppingBag
+                    className="w-5 h-5"
+                    style={{ color: palette.accent }}
+                  />
+                  <h3 className="text-lg font-extrabold">
+                    {checkoutStep === "cart"
+                      ? "سلة الطلبات"
+                      : "تفاصيل الفاتورة والإرسال"}
+                  </h3>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  {cart.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearCart}
-                      className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-rose-500 hover:bg-rose-500/10"
-                    >
-                      إفراغ السلة
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setCartOpen(false)}
-                    className="p-2 rounded-xl hover:bg-black/10 dark:hover:bg-white/10"
-                    aria-label="إغلاق السلة"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setCartOpen(false)}
+                  className="p-2 rounded-xl hover:opacity-75"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
+              {/* Drawer Body */}
               <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
                 {cart.length === 0 ? (
-                  <div className="py-16 text-center space-y-4">
-                    <ShoppingBag className="w-12 h-12 mx-auto opacity-45" />
+                  <div className="text-center py-16 space-y-3">
+                    <ShoppingBag className="w-12 h-12 mx-auto opacity-30" />
                     <p
-                      className="font-bold"
-                      style={{ color: themeColors.mutedText }}
+                      className="text-sm font-semibold"
+                      style={{ color: palette.mutedText }}
                     >
-                      سلتك فارغة حالياً
+                      {arDictionary.menu.emptyCart}
                     </p>
-                    {restorableOrder && (
-                      <button
-                        type="button"
-                        onClick={restoreLastOrder}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold border"
-                        style={{
-                          borderColor: themeColors.accent,
-                          color: themeColors.accent,
-                        }}
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>استعادة السلة السابقة</span>
-                      </button>
-                    )}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setCartOpen(false)}
-                        className="text-xs font-bold underline"
-                        style={{ color: themeColors.accent }}
-                      >
-                        العودة إلى المنيو
-                      </button>
-                    </div>
                   </div>
-                ) : !invoiceStep ? (
-                  <>
-                    <div className="space-y-3">
-                      {cart.map((line) => (
+                ) : checkoutStep === "cart" ? (
+                  <div className="space-y-3">
+                    {cart.map((c) => {
+                      const customChips = formatCartItemCustomizations(c);
+                      return (
                         <div
-                          key={line.item.id}
-                          className="rounded-2xl p-3 border flex items-center justify-between gap-3"
+                          key={c.cartLineId}
                           style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
                           }}
+                          className="p-3 rounded-2xl border space-y-2"
                         >
-                          {/* Cart item thumbnail + name + unit & line price */}
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 relative border" style={{ borderColor: themeColors.border }}>
-                              {line.item.image_url ? (
-                                <Image
-                                  src={line.item.image_url}
-                                  alt={line.item.name}
-                                  fill
-                                  className="object-cover"
-                                />
-                              ) : (
-                                <DishArtFallback
-                                  name={line.item.name}
-                                  themeColors={themeColors}
-                                  compact
-                                />
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-extrabold text-sm leading-snug">
+                                {c.item.name}
+                              </p>
+                              {customChips.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {customChips.map((chip) => (
+                                    <span
+                                      key={chip}
+                                      className="px-2 py-0.5 rounded-md text-[10px] font-bold"
+                                      style={{
+                                        backgroundColor: palette.accentSoft,
+                                        color: palette.accent,
+                                      }}
+                                    >
+                                      {chip}
+                                    </span>
+                                  ))}
+                                </div>
                               )}
                             </div>
-
-                            <div className="min-w-0">
-                              <p className="font-bold text-sm truncate">
-                                {line.item.name}
-                              </p>
-                              <p
-                                className="text-[11px]"
-                                style={{ color: themeColors.mutedText }}
-                              >
-                                سعر الوحدة:{" "}
-                                {formatPrice(line.item.price, tenant.currency)}
-                              </p>
-                              <p
-                                className="text-xs font-extrabold mt-0.5"
-                                style={{ color: themeColors.accent }}
-                              >
-                                {formatPrice(
-                                  Number(line.item.price) * line.quantity,
-                                  tenant.currency
-                                )}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => updateQty(line.item.id, -1)}
-                              className="w-8 h-8 rounded-lg border flex items-center justify-center"
-                              style={{ borderColor: themeColors.border }}
-                              aria-label="إنقاص"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="font-black text-sm w-5 text-center">
-                              {line.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => updateQty(line.item.id, 1)}
-                              className="w-8 h-8 rounded-lg border flex items-center justify-center"
-                              style={{ borderColor: themeColors.border }}
-                              aria-label="زيادة"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
                             <button
                               type="button"
                               onClick={() =>
-                                setCart((p) =>
-                                  p.filter((x) => x.item.id !== line.item.id)
-                                )
+                                updateCartLineQty(c.cartLineId, -c.quantity)
                               }
-                              className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg"
-                              title="حذف"
+                              aria-label="حذف الصنف"
+                              className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg shrink-0"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
-                        </div>
-                      ))}
-                    </div>
 
-                    <div
-                      className="rounded-2xl p-4 border flex items-center justify-between"
-                      style={{
-                        backgroundColor: themeColors.card,
-                        borderColor: themeColors.border,
-                      }}
-                    >
-                      <span className="font-bold text-sm">الإجمالي</span>
-                      <span
-                        className="font-black text-xl"
-                        style={{ color: themeColors.accent }}
-                      >
-                        {formatPrice(cartTotal, tenant.currency)}
-                      </span>
-                    </div>
-                  </>
+                          <div className="flex items-center justify-between pt-1">
+                            <span
+                              className="text-xs font-extrabold"
+                              style={{ color: palette.accent }}
+                            >
+                              {formatPrice(
+                                Number(c.unitPrice) * c.quantity,
+                                liveTenant.currency
+                              )}
+                              {c.quantity > 1 && (
+                                <span
+                                  className="text-[10px] font-normal mr-1"
+                                  style={{ color: palette.mutedText }}
+                                >
+                                  ({formatPrice(c.unitPrice, liveTenant.currency)}{" "}
+                                  للوحدة)
+                                </span>
+                              )}
+                            </span>
+
+                            <div
+                              className="inline-flex items-center gap-2 rounded-xl p-1 border"
+                              style={{
+                                backgroundColor: palette.card,
+                                borderColor: palette.border,
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCartLineQty(c.cartLineId, -1)
+                                }
+                                className="p-1 rounded-lg hover:opacity-75"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-xs font-extrabold min-w-[1.25rem] text-center">
+                                {c.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCartLineQty(c.cartLineId, 1)
+                                }
+                                className="p-1 rounded-lg hover:opacity-75"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 ) : (
+                  /* ---------- CHECKOUT DETAILS STEP ---------- */
                   <div className="space-y-4">
-                    <div
-                      className="rounded-2xl p-3.5 border space-y-2"
-                      style={{
-                        backgroundColor: themeColors.card,
-                        borderColor: themeColors.border,
-                      }}
-                    >
-                      <div
-                        className="flex items-center justify-between text-xs font-bold"
-                        style={{ color: themeColors.mutedText }}
-                      >
-                        <span>الأصناف ({cartCount})</span>
-                        <button
-                          type="button"
-                          onClick={() => setInvoiceStep(false)}
-                          className="hover:underline"
-                          style={{ color: themeColors.accent }}
-                        >
-                          تعديل السلة
-                        </button>
-                      </div>
-                      {cart.map((c) => (
-                        <div
-                          key={c.item.id}
-                          className="flex justify-between text-xs font-semibold gap-2"
-                        >
-                          <span className="truncate">
-                            {c.item.name} × {c.quantity}
-                          </span>
-                          <span className="shrink-0">
-                            {formatPrice(
-                              Number(c.item.price) * c.quantity,
-                              tenant.currency
-                            )}
-                          </span>
+                    {/* Order Type */}
+                    {liveTenant.has_delivery && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-extrabold">
+                          طريقة الاستلام
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setOrderType("delivery")}
+                            className="p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition"
+                            style={
+                              orderType === "delivery"
+                                ? {
+                                    borderColor: palette.accent,
+                                    backgroundColor: palette.accentSoft,
+                                    color: palette.accent,
+                                  }
+                                : { borderColor: palette.border }
+                            }
+                          >
+                            <Truck className="w-4 h-4" />
+                            <span>توصيل للموقع</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOrderType("pickup")}
+                            className="p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition"
+                            style={
+                              orderType === "pickup"
+                                ? {
+                                    borderColor: palette.accent,
+                                    backgroundColor: palette.accentSoft,
+                                    color: palette.accent,
+                                  }
+                                : { borderColor: palette.border }
+                            }
+                          >
+                            <Store className="w-4 h-4" />
+                            <span>استلام من الفرع</span>
+                          </button>
                         </div>
-                      ))}
-                      <div
-                        className="pt-2 border-t flex justify-between font-black text-sm"
-                        style={{ borderColor: themeColors.border }}
-                      >
-                        <span>الإجمالي</span>
-                        <span style={{ color: themeColors.accent }}>
-                          {formatPrice(cartTotal, tenant.currency)}
-                        </span>
                       </div>
-                    </div>
+                    )}
 
-                    {/* Optional Name & Optional Phone */}
-                    <div className="grid grid-cols-2 gap-2.5">
+                    {/* Optional Customer Info */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-xs font-bold">الاسم (اختياري)</label>
+                        <label className="text-xs font-bold">
+                          الاسم{" "}
+                          <span
+                            className="font-normal text-[11px]"
+                            style={{ color: palette.mutedText }}
+                          >
+                            (اختياري)
+                          </span>
+                        </label>
                         <input
+                          type="text"
                           value={customerName}
                           onChange={(e) => setCustomerName(e.target.value)}
-                          placeholder="اختياري"
-                          className="w-full rounded-xl px-3 py-2.5 text-sm border"
+                          placeholder="مثال: أحمد"
                           style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                            color: palette.text,
                           }}
+                          className="w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none"
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-xs font-bold">الجوال (اختياري)</label>
+                        <label className="text-xs font-bold">
+                          رقم الجوال{" "}
+                          <span
+                            className="font-normal text-[11px]"
+                            style={{ color: palette.mutedText }}
+                          >
+                            (اختياري)
+                          </span>
+                        </label>
                         <input
+                          type="tel"
                           dir="ltr"
                           value={customerPhone}
                           onChange={(e) => setCustomerPhone(e.target.value)}
-                          placeholder="اختياري"
-                          className="w-full rounded-xl px-3 py-2.5 text-sm text-right border"
+                          placeholder="77XXXXXXX"
                           style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                            color: palette.text,
                           }}
+                          className="w-full px-3.5 py-2.5 rounded-xl border text-sm text-right focus:outline-none"
                         />
                       </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {tenant.has_delivery && (
-                        <button
-                          type="button"
-                          onClick={() => setOrderType("delivery")}
-                          className="rounded-xl py-2.5 px-3 text-xs font-bold border flex items-center justify-center gap-1.5 transition"
-                          style={
-                            orderType === "delivery"
-                              ? {
-                                  backgroundColor: themeColors.accentSoft,
-                                  borderColor: themeColors.accent,
-                                  color: themeColors.accent,
-                                }
-                              : { borderColor: themeColors.border }
-                          }
-                        >
-                          <Truck className="w-4 h-4" />
-                          <span>توصيل للموقع</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setOrderType("pickup")}
-                        className={cn(
-                          "rounded-xl py-2.5 px-3 text-xs font-bold border flex items-center justify-center gap-1.5 transition",
-                          !tenant.has_delivery && "col-span-2"
-                        )}
-                        style={
-                          orderType === "pickup"
-                            ? {
-                                backgroundColor: themeColors.accentSoft,
-                                borderColor: themeColors.accent,
-                                color: themeColors.accent,
-                              }
-                            : { borderColor: themeColors.border }
-                        }
-                      >
-                        <Store className="w-4 h-4" />
-                        <span>استلام من الفرع</span>
-                      </button>
                     </div>
 
                     {orderType === "delivery" && (
                       <div className="space-y-1">
-                        <label className="text-xs font-bold">
-                          عنوان التوصيل *
+                        <label className="text-xs font-extrabold">
+                          عنوان التوصيل بالتفصيل{" "}
+                          <span className="text-rose-500">*</span>
                         </label>
                         <input
+                          type="text"
                           value={deliveryAddress}
-                          onChange={(e) => setDeliveryAddress(e.target.value)}
-                          placeholder="الحي، الشارع، أقرب معلم..."
-                          className="w-full rounded-xl px-3 py-2.5 text-sm border"
-                          style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.border,
+                          onChange={(e) => {
+                            setDeliveryAddress(e.target.value);
+                            if (orderError) setOrderError(null);
                           }}
+                          placeholder="الحي، الشارع، أقرب معلم..."
+                          style={{
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                            color: palette.text,
+                          }}
+                          className="w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none"
                         />
                       </div>
                     )}
 
-                    <div className="space-y-2.5">
-                      <label className="text-xs font-bold block">طريقة الدفع</label>
-                      <div className="grid grid-cols-2 gap-2.5">
+                    {/* Payment Method */}
+                    <div className="space-y-2">
+                      <label className="text-xs font-extrabold">
+                        طريقة الدفع
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
-                          onClick={() => setPaymentMethod("cash")}
-                          className="rounded-xl py-2.5 px-3 text-xs font-bold border flex items-center justify-center gap-1.5 transition"
+                          onClick={() => setPaymentMethod("cash_on_delivery")}
+                          className="p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition"
                           style={
-                            paymentMethod === "cash"
+                            paymentMethod === "cash_on_delivery"
                               ? {
-                                  backgroundColor: themeColors.accentSoft,
-                                  borderColor: themeColors.accent,
-                                  color: themeColors.accent,
+                                  borderColor: palette.accent,
+                                  backgroundColor: palette.accentSoft,
+                                  color: palette.accent,
                                 }
-                              : { borderColor: themeColors.border }
+                              : { borderColor: palette.border }
                           }
                         >
                           <Banknote className="w-4 h-4" />
                           <span>نقداً عند الاستلام</span>
                         </button>
-
-                        <button
-                          type="button"
-                          disabled={wallets.length === 0}
-                          onClick={() => setPaymentMethod("wallet")}
-                          className="rounded-xl py-2.5 px-3 text-xs font-bold border flex items-center justify-center gap-1.5 disabled:opacity-45 transition"
-                          style={
-                            paymentMethod === "wallet"
-                              ? {
-                                  backgroundColor: themeColors.accentSoft,
-                                  borderColor: themeColors.accent,
-                                  color: themeColors.accent,
-                                }
-                              : { borderColor: themeColors.border }
-                          }
-                        >
-                          <WalletIcon className="w-4 h-4" />
-                          <span>محفظة إلكترونية</span>
-                        </button>
+                        {liveWallets.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod("wallet")}
+                            className="p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition"
+                            style={
+                              paymentMethod === "wallet"
+                                ? {
+                                    borderColor: palette.accent,
+                                    backgroundColor: palette.accentSoft,
+                                    color: palette.accent,
+                                  }
+                                : { borderColor: palette.border }
+                            }
+                          >
+                            <WalletIcon className="w-4 h-4" />
+                            <span>محفظة إلكترونية</span>
+                          </button>
+                        )}
                       </div>
+                    </div>
 
-                      {paymentMethod === "wallet" && wallets.length > 0 && (
-                        <div
-                          className="rounded-2xl p-3.5 border space-y-3"
-                          style={{
-                            backgroundColor: themeColors.card,
-                            borderColor: themeColors.accent,
-                          }}
-                        >
-                          <div className="space-y-2">
-                            {wallets.map((w) => (
+                    {/* Electronic Wallets Selector (Account visible + copyable here before sharing) */}
+                    {paymentMethod === "wallet" && liveWallets.length > 0 && (
+                      <div
+                        className="space-y-3 rounded-2xl p-3.5 border"
+                        style={{
+                          backgroundColor: palette.surface,
+                          borderColor: palette.border,
+                        }}
+                      >
+                        <p className="text-xs font-extrabold">
+                          اختر المحفظة وانسخ رقم الحساب للتحويل:
+                        </p>
+                        <div className="space-y-2">
+                          {liveWallets.map((w) => {
+                            const selected = selectedWalletId === w.id;
+                            return (
                               <div
                                 key={w.id}
                                 onClick={() => setSelectedWalletId(w.id)}
-                                className="cursor-pointer rounded-xl p-2.5 border flex items-center justify-between gap-2 transition"
+                                className="cursor-pointer p-3 rounded-xl border transition"
                                 style={{
-                                  borderColor:
-                                    selectedWallet?.id === w.id
-                                      ? themeColors.accent
-                                      : themeColors.border,
-                                  backgroundColor:
-                                    selectedWallet?.id === w.id
-                                      ? themeColors.accentSoft
-                                      : "transparent",
+                                  backgroundColor: palette.card,
+                                  borderColor: selected
+                                    ? palette.accent
+                                    : palette.border,
                                 }}
                               >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  {w.logo_url ? (
-                                    <Image
-                                      src={w.logo_url}
-                                      alt={w.name}
-                                      width={28}
-                                      height={28}
-                                      className="rounded-lg object-contain"
-                                    />
-                                  ) : (
-                                    <WalletIcon
-                                      className="w-4 h-4 shrink-0"
-                                      style={{ color: themeColors.accent }}
-                                    />
-                                  )}
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-bold truncate">
-                                      {w.name}
-                                      {w.account_name ? ` (${w.account_name})` : ""}
-                                    </p>
-                                    <p
-                                      dir="ltr"
-                                      className="text-xs font-mono"
-                                      style={{ color: themeColors.accent }}
-                                    >
-                                      {w.account_number}
-                                    </p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    {w.logo_url && (
+                                      /* eslint-disable-next-line @next/next/no-img-element */
+                                      <img
+                                        src={w.logo_url}
+                                        alt={w.name}
+                                        className="w-8 h-8 rounded-lg object-contain bg-white p-0.5 border border-slate-200/60 shrink-0"
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-extrabold truncate">
+                                        {w.name}
+                                      </p>
+                                      {w.account_name && (
+                                        <p
+                                          className="text-[11px] truncate"
+                                          style={{ color: palette.mutedText }}
+                                        >
+                                          باسم: {w.account_name}
+                                        </p>
+                                      )}
+                                    </div>
                                   </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      copyWalletNumber(w.account_number);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-extrabold shrink-0"
+                                    style={{
+                                      backgroundColor: palette.accentSoft,
+                                      color: palette.accent,
+                                    }}
+                                  >
+                                    <span dir="ltr">{w.account_number}</span>
+                                    {copiedAccount === w.account_number ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    copyText(
-                                      w.account_number,
-                                      `drawer-${w.id}`,
-                                      w.name
-                                    );
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold"
-                                  style={{
-                                    backgroundColor: themeColors.accentSoft,
-                                    color: themeColors.accent,
-                                  }}
-                                >
-                                  نسخ
-                                </button>
                               </div>
-                            ))}
-                          </div>
+                            );
+                          })}
+                        </div>
 
-                          {/* Optional Transaction Ref */}
-                          <div className="space-y-1">
-                            <label className="text-xs font-bold">
-                              رقم العملية / المرجع (اختياري)
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold">
+                            رقم العملية المرجعي{" "}
+                            <span
+                              className="font-normal"
+                              style={{ color: palette.mutedText }}
+                            >
+                              (اختياري)
+                            </span>
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={transactionRef}
+                            onChange={(e) => setTransactionRef(e.target.value)}
+                            placeholder="رقم الحوالة / الإشعار إن وُجد"
+                            style={{
+                              backgroundColor: palette.card,
+                              borderColor: palette.border,
+                              color: palette.text,
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border text-xs text-right focus:outline-none"
+                          />
+                        </div>
+
+                        {/* Optional Local Proof Image (WhatsApp Only) */}
+                        <div
+                          className="space-y-2 pt-2 border-t"
+                          style={{ borderColor: palette.border }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-bold">
+                              صورة إشعار التحويل عبر واتساب{" "}
+                              <span
+                                className="font-normal"
+                                style={{ color: palette.mutedText }}
+                              >
+                                (اختياري)
+                              </span>
                             </label>
-                            <input
-                              dir="ltr"
-                              value={transactionRef}
-                              onChange={(e) => setTransactionRef(e.target.value)}
-                              placeholder="اختياري — رقم إشعار التحويل"
-                              className="w-full rounded-xl px-3 py-2 text-sm text-right border"
-                              style={{
-                                backgroundColor: themeColors.surface,
-                                borderColor: themeColors.border,
-                              }}
-                            />
-                          </div>
-
-                          {/* Optional Local Transfer Proof Image (WhatsApp only, never uploaded) */}
-                          <div className="space-y-2 pt-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold">
-                                صورة إثبات التحويل (اختياري — للواتساب فقط)
-                              </label>
-                            </div>
-                            <input
-                              ref={proofInputRef}
-                              type="file"
-                              accept="image/*"
-                              onChange={handleSelectProofImage}
-                              className="hidden"
-                            />
-                            {!proofPreviewUrl ? (
+                            {proofFile && (
                               <button
                                 type="button"
-                                onClick={() => proofInputRef.current?.click()}
-                                className="w-full rounded-xl py-2.5 px-3 text-xs font-bold border border-dashed flex items-center justify-center gap-2 transition hover:brightness-110"
-                                style={{
-                                  borderColor: themeColors.accent,
-                                  color: themeColors.accent,
-                                }}
+                                onClick={clearProofFile}
+                                className="text-[11px] font-bold text-rose-500 hover:underline"
                               >
-                                <ImagePlus className="w-4 h-4" />
-                                <span>إرفاق صورة إشعار التحويل من جهازك</span>
+                                إزالة الصورة
                               </button>
-                            ) : (
-                              <div
-                                className="rounded-xl p-2 border flex items-center justify-between gap-3"
-                                style={{
-                                  borderColor: themeColors.border,
-                                  backgroundColor: themeColors.surface,
-                                }}
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                                  <img
-                                    src={proofPreviewUrl}
-                                    alt="معاينة إثبات التحويل"
-                                    className="w-12 h-12 rounded-lg object-cover shrink-0"
-                                  />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-bold truncate">
-                                      {proofFile?.name || "صورة التحويل"}
-                                    </p>
-                                    <p
-                                      className="text-[10px]"
-                                      style={{ color: themeColors.mutedText }}
-                                    >
-                                      محفوظة محلياً فقط — لا تُرفع للخادم ولا تُرسل عبر SMS
-                                    </p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={clearProofImage}
-                                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 shrink-0"
-                                  aria-label="إزالة صورة الإثبات"
-                                >
-                                  <X className="w-4 h-4" />
-                                </button>
-                              </div>
                             )}
                           </div>
-                        </div>
-                      )}
-                    </div>
 
+                          <input
+                            ref={proofInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={handleProofSelect}
+                            className="hidden"
+                          />
+
+                          {proofPreviewUrl ? (
+                            <div className="flex items-center gap-3 p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={proofPreviewUrl}
+                                alt="معاينة الإشعار"
+                                className="w-12 h-12 rounded-lg object-cover border border-white/15 shrink-0"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold text-emerald-500 truncate">
+                                  تم إرفاق الإشعار لمحادثة واتساب
+                                </p>
+                                <p
+                                  className="text-[10px]"
+                                  style={{ color: palette.mutedText }}
+                                >
+                                  (الرسائل النصية SMS تُرسل الفاتورة كنص فقط دون
+                                  صور)
+                                </p>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => proofInputRef.current?.click()}
+                              className="w-full py-2.5 px-3 rounded-xl border border-dashed text-xs font-bold flex items-center justify-center gap-2 hover:opacity-85 transition"
+                              style={{
+                                borderColor: palette.border,
+                                color: palette.mutedText,
+                              }}
+                            >
+                              <ImagePlus
+                                className="w-4 h-4"
+                                style={{ color: palette.accent }}
+                              />
+                              <span>إرفاق صورة إشعار التحويل (واتساب)</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Notes */}
                     <div className="space-y-1">
                       <label className="text-xs font-bold">
-                        ملاحظات إضافية (اختياري)
+                        ملاحظات إضافية{" "}
+                        <span
+                          className="font-normal text-[11px]"
+                          style={{ color: palette.mutedText }}
+                        >
+                          (اختياري)
+                        </span>
                       </label>
-                      <input
-                        value={orderNotes}
-                        onChange={(e) => setOrderNotes(e.target.value)}
-                        placeholder="بدون شطة، زيادة جبن..."
-                        className="w-full rounded-xl px-3 py-2.5 text-sm border"
+                      <textarea
+                        rows={2}
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        placeholder="بدون بصل، زيادة صوص..."
                         style={{
-                          backgroundColor: themeColors.card,
-                          borderColor: themeColors.border,
+                          backgroundColor: palette.surface,
+                          borderColor: palette.border,
+                          color: palette.text,
                         }}
+                        className="w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none"
                       />
                     </div>
                   </div>
                 )}
               </div>
 
+              {/* Drawer Footer */}
               {cart.length > 0 && (
                 <div
-                  className="p-4 sm:p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] border-t space-y-2.5"
-                  style={{ borderColor: themeColors.border }}
+                  className="p-4 sm:p-5 border-t space-y-3 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+                  style={{
+                    borderColor: palette.border,
+                    backgroundColor: palette.surface,
+                  }}
                 >
-                  {!invoiceStep ? (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCartOpen(false)}
-                        className="rounded-2xl px-4 py-3.5 text-xs font-bold border"
-                        style={{ borderColor: themeColors.border }}
-                      >
-                        العودة للمنيو
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInvoiceStep(true)}
-                        className="flex-1 rounded-2xl py-3.5 text-sm font-extrabold transition hover:brightness-110"
-                        style={{
-                          backgroundColor: themeColors.accent,
-                          color: themeColors.buttonText,
-                        }}
-                      >
-                        متابعة الطلب ({formatPrice(cartTotal, tenant.currency)})
-                      </button>
-                    </div>
+                  <div className="flex items-center justify-between">
+                    <span
+                      className="text-sm font-bold"
+                      style={{ color: palette.mutedText }}
+                    >
+                      الإجمالي الكلي
+                    </span>
+                    <span
+                      className="text-xl font-extrabold"
+                      style={{ color: palette.accent }}
+                    >
+                      {formatPrice(cartTotal, liveTenant.currency)}
+                    </span>
+                  </div>
+
+                  {orderError && (
+                    <p className="text-xs font-bold text-rose-500 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+                      {orderError}
+                    </p>
+                  )}
+
+                  {checkoutStep === "cart" ? (
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutStep("details")}
+                      className="w-full py-3.5 rounded-xl font-extrabold text-sm shadow-lg"
+                      style={{
+                        backgroundColor: palette.accent,
+                        color: palette.buttonText,
+                      }}
+                    >
+                      متابعة لإرسال الفاتورة
+                    </button>
                   ) : (
-                    <>
+                    <div className="space-y-2">
                       <button
                         type="button"
-                        disabled={submittingOrder}
                         onClick={() => handleSendOrder("whatsapp")}
-                        className="w-full rounded-2xl py-3.5 text-sm font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-65"
+                        className="w-full py-3.5 rounded-xl font-extrabold text-white text-sm bg-emerald-600 hover:bg-emerald-500 flex items-center justify-center gap-2 shadow-lg transition"
                       >
-                        {submittingOrder ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <MessageCircle className="w-4 h-4" />
-                        )}
-                        <span>
-                          {submittingOrder
-                            ? "جاري تجهيز الفاتورة..."
-                            : "إرسال الفاتورة عبر واتساب"}
-                        </span>
+                        <MessageCircle className="w-4 h-4" />
+                        <span>إرسال الفاتورة عبر واتساب</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={submittingOrder}
-                        onClick={() => handleSendOrder("sms")}
-                        className="w-full rounded-2xl py-3 text-xs font-bold border flex items-center justify-center gap-2 transition disabled:opacity-65"
-                        style={{ borderColor: themeColors.border }}
-                      >
-                        <MessageSquareText
-                          className="w-4 h-4"
-                          style={{ color: themeColors.accent }}
-                        />
-                        <span>
-                          إرسال عبر رسالة نصية (SMS بدون مرفق صور)
-                        </span>
-                      </button>
-                    </>
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSendOrder("sms")}
+                          className="flex-1 py-2.5 rounded-xl font-bold text-xs border flex items-center justify-center gap-1.5"
+                          style={{ borderColor: palette.border }}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>رسالة نصية (SMS)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCheckoutStep("cart")}
+                          className="px-4 py-2.5 rounded-xl font-bold text-xs border"
+                          style={{ borderColor: palette.border }}
+                        >
+                          رجوع للسلة
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
-            </motion.aside>
-          </motion.div>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
-      {/* LOCAL INVOICE SUMMARY & SHARE MODAL */}
-      <AnimatePresence>
-        {completedOrder && (
-          <ThankYouFeedbackModal
-            tenantName={tenant.name_ar}
-            themeColors={themeColors}
-            summary={completedOrder}
-            onClose={() => {
-              if (completedOrder.proofDownloadUrl) {
-                URL.revokeObjectURL(completedOrder.proofDownloadUrl);
-              }
-              setCompletedOrder(null);
-            }}
-            onRestoreOrder={restoreLastOrder}
-            onToast={toast}
-          />
-        )}
-      </AnimatePresence>
+      {/* ==================== POST-SHARE CONFIRMATION + THANK YOU & EXPERIENCE RATING ==================== */}
+      <ThankYouFeedbackModal
+        open={postShareOpen}
+        session={postShareSession}
+        tenantId={liveTenant.id}
+        tenantName={liveTenant.name_ar}
+        accentColor={palette.accent}
+        buttonTextColor={palette.buttonText}
+        onConfirmShareCompleted={handleConfirmShareCompleted}
+        onCancelBeforeSend={handleCancelBeforeSend}
+        onCloseAfterThankYou={handleCloseAfterThankYou}
+      />
     </div>
   );
 }

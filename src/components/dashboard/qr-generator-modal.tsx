@@ -82,18 +82,19 @@ export function QrGeneratorModal({
           tenant.logo_url || "/branding/menuz_mark_navy.png";
         try {
           const logoImg = await loadImg(tenantLogoSrc);
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(centerX, centerY, badgeRadius - 4, 0, Math.PI * 2);
-          ctx.clip();
+          const maxBox = (badgeRadius - 18) * 2;
+          const natW = logoImg.naturalWidth || maxBox;
+          const natH = logoImg.naturalHeight || maxBox;
+          const scale = Math.min(maxBox / natW, maxBox / natH);
+          const drawW = Math.round(natW * scale);
+          const drawH = Math.round(natH * scale);
           ctx.drawImage(
             logoImg,
-            centerX - badgeRadius + 4,
-            centerY - badgeRadius + 4,
-            (badgeRadius - 4) * 2,
-            (badgeRadius - 4) * 2
+            Math.round(centerX - drawW / 2),
+            Math.round(centerY - drawH / 2),
+            drawW,
+            drawH
           );
-          ctx.restore();
         } catch {
           ctx.fillStyle = "#0B2D5B";
           ctx.font = "bold 72px sans-serif";

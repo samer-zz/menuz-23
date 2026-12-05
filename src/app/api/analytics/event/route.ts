@@ -8,69 +8,115 @@ import {
   verifySameOrigin,
 } from "@/lib/security";
 
+/**
+ * Strict v5.1 privacy schema:
+ * Rejects any invoice content, totals, items, customer names, phones, addresses, or payment refs.
+ */
 const metadataSchema = z
   .object({
+    source: z.string().trim().max(32).optional(),
     channel: z.enum(["whatsapp", "sms"]).optional(),
-    total: z.number().finite().min(0).max(10_000_000).optional(),
-    items_count: z.number().int().min(0).max(500).optional(),
-    payment_method: z.enum(["cash", "wallet"]).optional(),
+    install_source: z.enum(["appinstalled", "standalone_launch"]).optional(),
+  })
+  .strict();
+
+const eventSchema = z
+  .object({
+    tenantId: z.string().uuid(),
+    eventType: z.enum([
+      "menu_scan",
+      "item_view",
+      "order_submit",
+      "pwa_install",
+    ]),
+    itemId: z.string().uuid().optional().nullable(),
+    eventId: z.string().uuid().optional().nullable(),
+    occurredAt: z.string().datetime({ offset: true }).optional().nullable(),
+    metadata: metadataSchema.optional(),
   })
   .strict()
-  .optional();
-
-const eventSchema = z.object({
-  tenantId: z.string().uuid(),
-  // `order_submit` is recorded exclusively server-side inside /api/orders after DB price verification
-  eventType: z.enum(["menu_scan", "item_view"]),
-  itemId: z.string().uuid().optional().nullable(),
-  metadata: metadataSchema,
-});
+  .superRefine((val, ctx) => {
+    if (val.eventType === "item_view" && !val.itemId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "معرف الصنف مطلوب لحدث عرض الصنف",
+        path: ["itemId"],
+      });
+    }
+    if (val.eventType === "order_submit") {
+      if (!val.eventId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "معرف الحدث الفريد مطلوب لتسجيل إحصائية الطلب",
+          path: ["eventId"],
+        });
+      }
+      if (!val.metadata?.channel) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "قناة الإرسال مطلوبة (whatsapp أو sms)",
+          path: ["metadata", "channel"],
+        });
+      }
+    }
+    if (val.eventType === "pwa_install" && !val.eventId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "معرف الحدث الفريد مطلوب لتسجيل تثبيت التطبيق",
+        path: ["eventId"],
+      });
+    }
+  });
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
     return NextResponse.json({ error: "طلب غير مصرح به" }, { status: 403 });
   }
 
-  const body = await request.json().catch(() => null);
-  const parsed = eventSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "بيانات غير صالحة" }, { status: 400 });
-  }
-
-  const ident = getRateLimitIdentifier(request);
+  const clientId = getRateLimitIdentifier(request);
   const rl = await enforceRateLimit(
-    buildRateLimitKey("analytics", ident),
-    60,
+    buildRateLimitKey("analytics", clientId),
+    90,
     60
   );
   if (rl.status === "rate_limited") {
-    return NextResponse.json(
-      { error: "تم تجاوز الحد المسموح للطلبات" },
-      { status: 429 }
-    );
+    return NextResponse.json({ ok: false }, { status: 429 });
   }
   if (rl.status === "unavailable") {
-    return NextResponse.json(
-      { error: "خدمة التحقق الأمني غير متاحة مؤقتاً" },
-      { status: 503 }
-    );
+    return NextResponse.json({ ok: false }, { status: 503 });
   }
 
   try {
+    const rawText = await request.text();
+    if (rawText.length > 2048) {
+      return NextResponse.json(
+        { error: "حجم البيانات يتجاوز الحد المسموح" },
+        { status: 413 }
+      );
+    }
+
+    const body = JSON.parse(rawText);
+    const parsed = eventSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "بيانات غير صالحة" }, { status: 400 });
+    }
+
     const admin = createAdminSupabase();
-    const { error } = await admin.rpc("record_menu_event", {
+    const { data, error } = await admin.rpc("record_menu_event", {
       p_tenant_id: parsed.data.tenantId,
       p_event_type: parsed.data.eventType,
       p_item_id: parsed.data.itemId ?? null,
       p_metadata: parsed.data.metadata ?? {},
+      p_client_event_id: parsed.data.eventId ?? null,
+      p_occurred_at: parsed.data.occurredAt ?? null,
     });
 
     if (error) {
-      return NextResponse.json({ error: "تعذر تسجيل الحدث" }, { status: 400 });
+      return NextResponse.json({ ok: false }, { status: 400 });
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, recorded: data !== false });
   } catch {
-    return NextResponse.json({ error: "خطأ في الخادم" }, { status: 500 });
+    return NextResponse.json({ ok: false }, { status: 400 });
   }
 }
