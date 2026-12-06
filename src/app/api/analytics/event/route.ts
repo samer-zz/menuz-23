@@ -68,9 +68,22 @@ const eventSchema = z
     }
   });
 
+function isPermanentDbValidationError(code?: string | null): boolean {
+  return (
+    code === "P0001" ||
+    code === "22P02" ||
+    code === "22023" ||
+    code === "23514" ||
+    code === "23503"
+  );
+}
+
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
-    return NextResponse.json({ error: "طلب غير مصرح به" }, { status: 403 });
+    return NextResponse.json(
+      { ok: false, permanent: false, error: "طلب غير مصرح به" },
+      { status: 403 }
+    );
   }
 
   const clientId = getRateLimitIdentifier(request);
@@ -80,27 +93,60 @@ export async function POST(request: NextRequest) {
     60
   );
   if (rl.status === "rate_limited") {
-    return NextResponse.json({ ok: false }, { status: 429 });
+    return NextResponse.json({ ok: false, permanent: false }, { status: 429 });
   }
   if (rl.status === "unavailable") {
-    return NextResponse.json({ ok: false }, { status: 503 });
+    return NextResponse.json({ ok: false, permanent: false }, { status: 503 });
+  }
+
+  let rawText = "";
+  try {
+    rawText = await request.text();
+  } catch {
+    return NextResponse.json({ ok: false, permanent: false }, { status: 503 });
+  }
+
+  if (rawText.length > 2048) {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: true,
+        code: "PAYLOAD_TOO_LARGE",
+        error: "حجم البيانات يتجاوز الحد المسموح",
+      },
+      { status: 413 }
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: true,
+        code: "INVALID_JSON",
+        error: "بيانات غير صالحة",
+      },
+      { status: 400 }
+    );
+  }
+
+  const parsed = eventSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        ok: false,
+        permanent: true,
+        code: "VALIDATION_ERROR",
+        error: "بيانات غير صالحة",
+      },
+      { status: 400 }
+    );
   }
 
   try {
-    const rawText = await request.text();
-    if (rawText.length > 2048) {
-      return NextResponse.json(
-        { error: "حجم البيانات يتجاوز الحد المسموح" },
-        { status: 413 }
-      );
-    }
-
-    const body = JSON.parse(rawText);
-    const parsed = eventSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json({ error: "بيانات غير صالحة" }, { status: 400 });
-    }
-
     const admin = createAdminSupabase();
     const { data, error } = await admin.rpc("record_menu_event", {
       p_tenant_id: parsed.data.tenantId,
@@ -112,11 +158,23 @@ export async function POST(request: NextRequest) {
     });
 
     if (error) {
-      return NextResponse.json({ ok: false }, { status: 400 });
+      if (isPermanentDbValidationError(error.code)) {
+        return NextResponse.json(
+          { ok: false, permanent: true, code: "VALIDATION_ERROR" },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json(
+        { ok: false, permanent: false, code: "UPSTREAM_UNAVAILABLE" },
+        { status: 503 }
+      );
     }
 
     return NextResponse.json({ ok: true, recorded: data !== false });
   } catch {
-    return NextResponse.json({ ok: false }, { status: 400 });
+    return NextResponse.json(
+      { ok: false, permanent: false, code: "UPSTREAM_UNAVAILABLE" },
+      { status: 503 }
+    );
   }
 }

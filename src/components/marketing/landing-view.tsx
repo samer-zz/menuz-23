@@ -8,6 +8,7 @@ import {
   QrCode,
   Sparkles,
   Wallet,
+  Bell,
   BellRing,
   BarChart3,
   Palette,
@@ -20,15 +21,24 @@ import {
   Eye,
   MessageSquare,
   SlidersHorizontal,
+  LayoutDashboard,
+  LayoutGrid,
+  List,
+  Plus,
+  Loader2,
+  Phone,
 } from "lucide-react";
 import { Navbar } from "@/components/layout/navbar";
 import { Footer } from "@/components/layout/footer";
 import {
   MenuzLogo,
+  MenuzMonogram,
   SamerzLogo,
   MenuzGeometricAccent,
 } from "@/components/ui/brand-logo";
+import { useApp } from "@/components/providers/theme-provider";
 import { arDictionary } from "@/lib/i18n/ar";
+import { cn } from "@/lib/utils";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 20 },
@@ -38,6 +48,57 @@ const fadeUp = {
     transition: { duration: 0.5, delay: i * 0.07, ease: "easeOut" as const },
   }),
 };
+
+interface InteractivePreviewItem {
+  id: string;
+  name: string;
+  cat: string;
+  subtitle: string;
+  price: number;
+  originalPrice?: number;
+  startingFrom?: boolean;
+  badge: string;
+  optionTag?: string;
+}
+
+const interactivePreviewItems: InteractivePreviewItem[] = [
+  {
+    id: "smash-burger",
+    name: "برجر سماش كلاسيك دبل",
+    cat: "وجبات سريعة",
+    subtitle: "إضافات اختيارية: جبن شيدر • صوص ترافل",
+    price: 1800,
+    originalPrice: 2200,
+    badge: "🔥 الأكثر طلباً",
+  },
+  {
+    id: "mango-juice",
+    name: "عصير مانجو طبيعي",
+    cat: "مشروبات",
+    subtitle: "الأحجام: صغير • وسط • كبير",
+    price: 500,
+    startingFrom: true,
+    badge: "⭐ متعدد الأحجام",
+    optionTag: "اختر الحجم",
+  },
+  {
+    id: "hibiscus-flavors",
+    name: "كركديه مثلج بالنكهات",
+    cat: "مشروبات",
+    subtitle: "النكهات: خوخ • توت • كرز • أناناس",
+    price: 600,
+    badge: "🆕 متعدد النكهات",
+    optionTag: "اختر النكهة",
+  },
+  {
+    id: "berry-cheesecake",
+    name: "تشيز كيك توت بري",
+    cat: "حلويات",
+    subtitle: "طبقة جبن كريمية غنية مع صوص التوت",
+    price: 1400,
+    badge: "✨ مميز",
+  },
+];
 
 const whyFeatures = [
   {
@@ -58,17 +119,27 @@ const whyFeatures = [
   {
     icon: Wallet,
     title: "نقداً أو عبر المحافظ الإلكترونية",
-    desc: "دعم الدفع عند الاستلام أو التحويل عبر المحافظ المحلية مع نسخ رقم الحساب بضغطة واحدة بدون أي عمولة.",
+    desc: "دعم الدفع عند الاستلام أو التحويل عبر المحافظ المحلية مع نسخ رقم الحساب وإرفاق صورة التحويل عبر واتساب بدون عمولة.",
+  },
+  {
+    icon: LayoutDashboard,
+    title: "لوحة تحكم سحابية مستقرة وسهلة",
+    desc: "إدارة الأقسام وترتيبها والأصناف والأسعار والعروض المجدولة والإشعارات الفورية من أي جوال أو حاسوب بواجهة عربية احترافية.",
   },
   {
     icon: BellRing,
-    title: "عروض مجدولة وإشعارات Web Push",
-    desc: "أرسل تنبيهات العروض والأصناف الجديدة لعملائك المشتركين مع تحكم كامل بجدولة الإطلاق وتاريخ الانتهاء.",
+    title: "عروض مجدولة وإشعارات لحظية وWeb Push",
+    desc: "أرسل تنبيهات العروض والأصناف الجديدة لعملائك المشتركين داخل المنيو أو عبر المتصفح مع تحكم كامل بجدولة الإطلاق والانتهاء.",
   },
   {
     icon: BarChart3,
     title: "إحصائيات دقيقة وأوقات الذروة",
     desc: "تابع مسحات المنيو، الطلبات المرسلة، مرات تثبيت التطبيق، وأوقات الذروة حسب المنطقة الزمنية لنشاطك.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "عزل أمني صارم وتصفح دون اتصال",
+    desc: "بنية متعددة الجهات بعزل تام لبيانات كل مطعم، ضغط ذكي للصور، وتصفح سلس للمنيو والسلة حتى عند انقطاع الإنترنت.",
   },
 ];
 
@@ -76,32 +147,54 @@ const steps = [
   {
     num: "01",
     title: "نجهّز هويتك وقائمتك",
-    desc: "نضبط شعارك الكامل، ألوان علامتك، الأقسام، الأحجام والنكهات، وأرقام الاستقبال عبر WhatsApp وSMS.",
+    desc: "نضبط شعارك الكامل، ألوان علامتك، الأقسام، الأحجام والنكهات، المحافظ الإلكترونية، وأرقام الاستقبال عبر WhatsApp وSMS.",
   },
   {
     num: "02",
-    title: "يمسح العميل الكود ويختار",
-    desc: "يتصفح عملاؤك الأصناف والعروض بسلاسة فائقة، ويخصصون الأحجام والإضافات حتى مع ضعف الاتصال.",
+    title: "يمسح العميل الكود ويتصفح براحته",
+    desc: "يستعرض عملاؤك الأصناف بالعرض المفضل لديهم (بطاقات، قائمة، أو كلاسيكي) ويخصصون الأحجام والإضافات حتى مع ضعف الاتصال.",
   },
   {
     num: "03",
     title: "تصلك الفاتورة عبر WhatsApp أو SMS",
-    desc: "يرسل العميل فاتورته المنسقة مباشرة إلى واتساب المطعم أو كرسالة نصية SMS شاملة الأصناف وطريقة الدفع.",
+    desc: "يرسل العميل فاتورته المنسقة مباشرة إلى واتساب المطعم أو كرسالة نصية SMS شاملة الأصناف وطريقة الدفع والعنوان.",
   },
 ];
 
 export function LandingView() {
   const router = useRouter();
+  const { toast } = useApp();
   const [demoLoading, setDemoLoading] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"cards" | "list">("cards");
+  const [previewCartCount, setPreviewCartCount] = useState<number>(1);
+  const [previewItemQtys, setPreviewItemQtys] = useState<Record<string, number>>({
+    "smash-burger": 1,
+  });
+
+  function handlePreviewAdd(item: InteractivePreviewItem) {
+    setPreviewCartCount((c) => c + 1);
+    setPreviewItemQtys((prev) => ({
+      ...prev,
+      [item.id]: (prev[item.id] || 0) + 1,
+    }));
+    toast(`تمت إضافة «${item.name}» لمعاينة السلة`, "success");
+  }
 
   async function handleOpenDemo() {
     setDemoLoading(true);
     try {
-      await fetch("/api/demo/ensure", { method: "POST" });
-    } catch {
-      // Proceed to /m/demo directly
-    } finally {
+      const res = await fetch("/api/demo/ensure", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.url) {
+        toast("جارٍ فتح المنيو التجريبي التفاعلي...", "success");
+        router.push(data.url);
+        return;
+      }
       router.push("/m/demo");
+    } catch {
+      router.push("/m/demo");
+    } finally {
+      setDemoLoading(false);
     }
   }
 
@@ -124,11 +217,18 @@ export function LandingView() {
               variants={fadeUp}
               className="lg:col-span-7 space-y-5 sm:space-y-6 text-right"
             >
-              <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-full border border-brand-orange/30 bg-brand-orange/10 text-brand-orange text-[11px] sm:text-xs font-bold">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>القائمة الرقمية الذكية.. لتجربة فريدة</span>
-                <span className="opacity-50">•</span>
-                <span>{arDictionary.brand.nameEn} v5.1</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-brand-orange/30 bg-brand-orange/10 text-brand-orange text-[11px] sm:text-xs font-bold">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>شركة سامرز للحلول الذكية</span>
+                  <span className="opacity-50">•</span>
+                  <span>{arDictionary.brand.nameEn} v5.1</span>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300 text-[11px] sm:text-xs font-extrabold">
+                  <Gift className="w-3.5 h-3.5 shrink-0" />
+                  <span>أول منيو مجاناً لمدة شهر</span>
+                </div>
               </div>
 
               <h1 className="text-[1.85rem] leading-[1.22] sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight">
@@ -142,8 +242,9 @@ export function LandingView() {
 
               <p className="text-sm sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
                 منصة <strong>مينوز | MENUZ</strong> تمنح مطعمك أو كافيهك قائمة
-                طعام رقمية فاخرة وتطبيقاً مستقلاً قابلاً للتثبيت، مع دعم الأحجام
-                والنكهات والإضافات وإرسال الفاتورة مباشرة عبر{" "}
+                طعام رقمية فاخرة وتطبيقاً مستقلاً قابلاً للتثبيت، مع أنماط عرض
+                متعددة، دعم الأحجام والنكهات والإضافات، وإرسال الفاتورة مباشرة
+                عبر{" "}
                 <strong className="text-slate-900 dark:text-white">
                   WhatsApp أو الرسائل النصية (SMS)
                 </strong>{" "}
@@ -158,7 +259,11 @@ export function LandingView() {
                   disabled={demoLoading}
                   className="inline-flex items-center justify-center gap-2.5 rounded-2xl px-6 py-3.5 sm:py-4 text-sm sm:text-base font-extrabold bg-orange-gradient text-white shadow-orange-glow hover:scale-[1.01] active:scale-[0.99] transition-all disabled:opacity-70"
                 >
-                  <Eye className="w-5 h-5 shrink-0" />
+                  {demoLoading ? (
+                    <Loader2 className="w-5 h-5 shrink-0 animate-spin" />
+                  ) : (
+                    <Eye className="w-5 h-5 shrink-0" />
+                  )}
                   <span>
                     {demoLoading
                       ? "جارٍ فتح المنيو التجريبي..."
@@ -197,107 +302,213 @@ export function LandingView() {
               </div>
             </motion.div>
 
-            {/* Interactive Live Menu Preview Card (Compact & App-Like on Mobile) */}
+            {/* Interactive Live Menu Preview Card (View Mode Toggle + Interactive Cart Counter) */}
             <motion.div
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.55, delay: 0.12 }}
               className="lg:col-span-5 flex justify-center"
             >
-              <div className="relative w-full max-w-[360px] sm:max-w-[380px]">
-                <div className="absolute -inset-3 rounded-[2.25rem] bg-gradient-to-tr from-brand-orange/25 via-navy-500/20 to-brand-amber/20 blur-2xl" />
-                <div className="relative rounded-[2rem] p-3.5 sm:p-5 glass-panel border-2 border-navy-700/20 dark:border-white/15 shadow-navy-deep">
-                  {/* Mock phone top bar */}
-                  <div className="flex items-center justify-between pb-3 mb-3 border-b border-navy-700/10 dark:border-white/10">
-                    <MenuzLogo height={28} />
-                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                      معاينة حية • v5.1
+              <div className="relative w-full max-w-[390px] sm:max-w-[420px]">
+                <div className="absolute -inset-3 rounded-[2.4rem] bg-gradient-to-tr from-brand-orange/30 via-navy-500/20 to-brand-amber/20 blur-2xl" />
+                <div className="relative rounded-[2.2rem] p-4 sm:p-5 border border-white/15 bg-gradient-to-b from-[#0B2D5B] to-[#040E21] text-white shadow-2xl space-y-3.5 overflow-hidden">
+                  <div className="pointer-events-none absolute -top-10 -left-10 w-36 h-36 rounded-full bg-brand-orange/15 blur-2xl" />
+
+                  {/* Simulated Top Bar */}
+                  <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                    <MenuzLogo forceTheme="dark" height={28} />
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="p-1.5 rounded-lg bg-white/10 relative"
+                        title="إشعارات العروض الحية"
+                      >
+                        <Bell className="w-3.5 h-3.5 text-brand-amber" />
+                        <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-brand-orange animate-pulse" />
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        معاينة تفاعلية • v5.1
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Interactive View-Mode Switcher (Cards / List) */}
+                  <div className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-white/5 border border-white/10">
+                    <span className="text-[11px] font-bold text-slate-300">
+                      جرّب تبديل العرض:
                     </span>
+                    <div
+                      className="flex items-center gap-1"
+                      role="group"
+                      aria-label="تبديل عرض المعاينة"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("cards")}
+                        className={cn(
+                          "px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition",
+                          previewMode === "cards"
+                            ? "bg-orange-gradient text-white shadow-sm"
+                            : "text-slate-300 hover:bg-white/10"
+                        )}
+                      >
+                        <LayoutGrid className="w-3 h-3" />
+                        <span>بطاقات</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("list")}
+                        className={cn(
+                          "px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition",
+                          previewMode === "list"
+                            ? "bg-orange-gradient text-white shadow-sm"
+                            : "text-slate-300 hover:bg-white/10"
+                        )}
+                      >
+                        <List className="w-3 h-3" />
+                        <span>قائمة</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Mock restaurant card */}
-                  <div className="rounded-2xl p-3.5 bg-navy-gradient text-white mb-3 relative overflow-hidden">
-                    <div className="flex items-center justify-between gap-2.5">
-                      <div className="min-w-0">
-                        <p className="text-[11px] text-brand-amber font-bold">
-                          نموذج منيو شريك
-                        </p>
-                        <h3 className="text-base sm:text-lg font-extrabold mt-0.5 truncate">
-                          برجر سماش كلاسيك دبل
-                        </h3>
-                        <p className="text-[11px] text-slate-300 mt-0.5 truncate">
-                          إضافات اختيارية: جبن شيدر • صوص ترافل
-                        </p>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-lg bg-brand-orange text-white text-[11px] font-extrabold shrink-0">
-                        الأكثر مبيعاً
+                  {/* Interactive Demo Menu Items */}
+                  {previewMode === "cards" ? (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {interactivePreviewItems.map((item) => {
+                        const qty = previewItemQtys[item.id] || 0;
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-2xl p-3 bg-white/[0.07] border border-white/10 hover:border-brand-orange/45 transition flex flex-col justify-between gap-2.5"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-brand-orange/20 text-brand-amber font-bold truncate">
+                                  {item.badge}
+                                </span>
+                                {qty > 0 && (
+                                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-brand-orange text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                                    {qty}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-extrabold text-xs sm:text-[13px] leading-snug line-clamp-1">
+                                {item.name}
+                              </p>
+                              <p className="text-[10px] text-slate-300 line-clamp-2 leading-relaxed">
+                                {item.subtitle}
+                              </p>
+                            </div>
+
+                            <div className="flex items-end justify-between gap-1.5 pt-1 border-t border-white/10">
+                              <div className="min-w-0">
+                                {item.startingFrom && (
+                                  <span className="block text-[9px] text-slate-300 leading-none mb-0.5">
+                                    يبدأ من
+                                  </span>
+                                )}
+                                <span className="font-black text-xs text-brand-amber">
+                                  {item.price.toLocaleString("en-US")} ر.ي
+                                </span>
+                                {item.originalPrice && (
+                                  <span className="block text-[9px] line-through text-slate-400 leading-none">
+                                    {item.originalPrice.toLocaleString("en-US")}{" "}
+                                    ر.ي
+                                  </span>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewAdd(item)}
+                                aria-label={`إضافة ${item.name}`}
+                                className="h-7 px-2 rounded-xl bg-orange-gradient text-white text-[10px] font-extrabold flex items-center justify-center gap-0.5 hover:scale-105 active:scale-95 transition shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>{item.optionTag ? "خيارات" : "أضف"}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {interactivePreviewItems.map((item) => {
+                        const qty = previewItemQtys[item.id] || 0;
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-2xl px-3 py-2.5 bg-white/[0.06] border border-white/10 hover:border-brand-orange/45 transition flex items-center justify-between gap-2.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[9px] px-2 py-0.5 rounded-full bg-brand-orange/20 text-brand-amber font-bold shrink-0">
+                                  {item.badge}
+                                </span>
+                                <span className="text-[10px] text-slate-400 truncate">
+                                  {item.cat}
+                                </span>
+                              </div>
+                              <p className="font-extrabold text-xs sm:text-sm mt-0.5 truncate">
+                                {item.name}
+                              </p>
+                              <p className="text-[10px] text-slate-300 truncate">
+                                {item.subtitle}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-left">
+                                {item.startingFrom && (
+                                  <span className="block text-[9px] text-slate-300 leading-none">
+                                    يبدأ من
+                                  </span>
+                                )}
+                                <span className="font-black text-xs text-brand-amber">
+                                  {item.price.toLocaleString("en-US")} ر.ي
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewAdd(item)}
+                                aria-label={`إضافة ${item.name}`}
+                                className="relative w-7 h-7 rounded-xl bg-orange-gradient text-white flex items-center justify-center hover:scale-105 active:scale-95 transition"
+                              >
+                                <Plus className="w-4 h-4" />
+                                {qty > 0 && (
+                                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-white text-navy-950 text-[9px] font-black flex items-center justify-center">
+                                    {qty}
+                                  </span>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Simulated Live Cart Counter + Open Full Demo CTA */}
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={handleOpenDemo}
+                      disabled={demoLoading}
+                      className="w-full rounded-2xl px-4 py-3 bg-orange-gradient text-white text-xs sm:text-sm font-extrabold flex items-center justify-between shadow-orange-glow hover:brightness-110 transition disabled:opacity-75"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="px-2 py-0.5 rounded-lg bg-white/20 font-black"
+                          aria-label="عدد الأصناف في سلة المعاينة"
+                        >
+                          {previewCartCount}
+                        </span>
+                        <Smartphone className="w-4 h-4 shrink-0" />
+                        <span>افتح المنيو التجريبي الكامل</span>
                       </span>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between">
-                      <div>
-                        <span className="text-base sm:text-lg font-extrabold text-brand-amber">
-                          1,800 ر.ي
-                        </span>
-                        <span className="text-[11px] line-through text-slate-400 mr-2">
-                          2,200 ر.ي
-                        </span>
-                      </div>
-                      <span className="px-3 py-1 rounded-xl bg-white/15 text-[11px] font-bold">
-                        + أضف للسلة
-                      </span>
-                    </div>
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
+                    </button>
                   </div>
-
-                  {/* Multi-size & multi-flavor preview rows */}
-                  <div className="space-y-2 mb-3">
-                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-100/80 dark:bg-navy-900/80 border border-navy-700/10 dark:border-white/5">
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-bold truncate">
-                          عصير مانجو طبيعي
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          صغير • وسط • كبير
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] font-extrabold text-brand-orange">
-                          يبدأ من 500 ر.ي
-                        </span>
-                        <span className="px-2 py-1 rounded-lg bg-brand-orange/15 text-brand-orange text-[10px] font-extrabold">
-                          اختر الحجم
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-100/80 dark:bg-navy-900/80 border border-navy-700/10 dark:border-white/5">
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-bold truncate">
-                          كركديه مثلج بالنكهات
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          خوخ • توت • كرز • أناناس
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] font-extrabold text-brand-orange">
-                          600 ر.ي
-                        </span>
-                        <span className="px-2 py-1 rounded-lg bg-brand-orange/15 text-brand-orange text-[10px] font-extrabold">
-                          اختر النكهة
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Bottom action button */}
-                  <button
-                    type="button"
-                    onClick={handleOpenDemo}
-                    className="w-full py-3 rounded-xl bg-orange-gradient text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-orange-glow hover:opacity-95 transition"
-                  >
-                    <Smartphone className="w-4 h-4 shrink-0" />
-                    <span>تصفح المنيو التجريبي التفاعلي</span>
-                  </button>
                 </div>
               </div>
             </motion.div>
@@ -322,7 +533,8 @@ export function LandingView() {
                 <p className="text-slate-200 text-xs sm:text-base leading-relaxed">
                   شامل إعداد الهوية البصرية والشعار، إضافة الأقسام والأحجام
                   والنكهات، تفعيل استقبال الطلبات عبر WhatsApp أو SMS، وتسليم
-                  رمز QR جاهز للطباعة مع تدريب كامل.
+                  رمز QR جاهز للطباعة مع تدريب كامل بدون أي التزام مالي لأول 30
+                  يوماً.
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row gap-2.5 w-full lg:w-auto shrink-0">
@@ -359,11 +571,11 @@ export function LandingView() {
             </h2>
             <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-base leading-relaxed">
               صممنا مينوز خصيصاً ليلائم احتياجات المطاعم والكافيهات الحديثة
-              بسرعة فائقة على الجوال وتجربة مستخدم عربية أصيلة.
+              بسرعة فائقة على الجوال وتجربة مستخدم عربية أصيلة ترفع مبيعاتك.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
             {whyFeatures.map((feat, idx) => {
               const Icon = feat.icon;
               return (
@@ -432,41 +644,79 @@ export function LandingView() {
         </div>
       </section>
 
-      {/* ==================== SAMERZ DEVELOPER ATTRIBUTION ==================== */}
+      {/* ==================== SAMERZ DEVELOPER ATTRIBUTION & LAUNCH CARD ==================== */}
       <section className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-5xl mx-auto rounded-3xl p-5 sm:p-10 glass-panel border border-navy-700/15 dark:border-white/10">
-          <div className="flex flex-col md:flex-row items-center gap-6 sm:gap-8 text-center md:text-right">
-            <div className="p-4 sm:p-5 rounded-2xl bg-navy-950 border border-white/10 shrink-0">
-              <SamerzLogo size={68} forceLightOnDark />
-            </div>
-            <div className="space-y-2.5 flex-1">
-              <div className="inline-flex items-center gap-2 text-xs font-bold text-brand-orange">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>الجهة المطورة والمالكة للمنصة</span>
+        <div className="max-w-7xl mx-auto rounded-3xl p-6 sm:p-10 glass-panel border border-navy-700/15 dark:border-white/10 relative overflow-hidden">
+          <div className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full bg-brand-orange/10 blur-3xl" />
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center relative">
+            <div className="lg:col-span-8 space-y-4 text-center lg:text-right">
+              <div className="inline-flex items-center gap-3 rounded-2xl px-4 py-2.5 bg-navy-950 text-white border border-white/10">
+                <SamerzLogo size={42} forceLightOnDark />
+                <div className="text-right">
+                  <p className="text-[11px] text-brand-amber font-bold flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>الجهة المطورة والمالكة للمنصة</span>
+                  </p>
+                  <p className="text-xs sm:text-sm font-extrabold">
+                    شركة سامرز للحلول الذكية | Samerz Smart Solutions
+                  </p>
+                </div>
               </div>
-              <h3 className="text-xl sm:text-2xl font-extrabold">
-                شركة سامرز للحلول الذكية | Samerz Smart Solutions
+
+              <h3 className="text-xl sm:text-3xl font-extrabold leading-snug">
+                نبني أنظمة سحابية ذكية تواكب طموح قطاع الضيافة والمطاعم
               </h3>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                نبتكر حلولاً رقمية وسحابية موثوقة تدعم نمو قطاع الضيافة والمطاعم
-                والمقاهي بأعلى معايير الأمان، الأداء، وتجربة المستخدم الحديثة.
+              <p className="text-xs sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl mx-auto lg:mx-0">
+                تلتزم <strong>شركة سامرز للحلول الذكية</strong> بتقديم حلول
+                برمجية وسحابية موثوقة تجمع بين الهندسة الدقيقة، الأمان العالي،
+                وجمال التجربة البصرية لتمكين المطاعم والكافيهات في اليمن
+                والمنطقة من التحول الرقمي بتكلفة ذكية وجودة عالمية.
               </p>
-              <div className="pt-1 flex flex-wrap justify-center md:justify-start gap-2.5">
+
+              <div className="pt-2 flex flex-wrap justify-center lg:justify-start items-center gap-3">
                 <Link
-                  href="/about"
-                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-brand-orange hover:underline"
+                  href="/contact"
+                  className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-extrabold bg-orange-gradient text-white shadow-orange-glow hover:brightness-110 transition"
                 >
-                  <span>تعرف أكثر على مينوز وسامرز</span>
+                  <span>احجز عرضاً توضيحياً</span>
                   <ArrowLeft className="w-4 h-4" />
                 </Link>
-                <span className="text-slate-400">•</span>
                 <Link
                   href="/services"
-                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:text-brand-orange"
+                  className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold border border-navy-700/15 dark:border-white/15 hover:border-brand-orange/60 transition"
                 >
                   <Zap className="w-4 h-4 text-brand-orange" />
                   <span>استعرض جميع المزايا</span>
                 </Link>
+                <Link
+                  href="/about"
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-brand-orange hover:underline px-2 py-1"
+                >
+                  <span>اقرأ المزيد عن سامرز</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </Link>
+              </div>
+            </div>
+
+            <div className="lg:col-span-4 flex justify-center">
+              <div className="w-full max-w-xs p-6 sm:p-7 rounded-3xl bg-brand-gradient border border-white/10 flex flex-col items-center gap-3.5 text-center shadow-2xl text-white">
+                <MenuzMonogram forceTheme="dark" size={64} />
+                <p className="font-extrabold text-base sm:text-lg">
+                  جاهز للانطلاق خلال ساعات
+                </p>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  نقوم بإعداد هويتك وأقسامك وأصنافك وتسليمك حساب الإدارة ورمز
+                  الـ QR جاهزاً للطباعة، مع شهرك الأول مجاناً.
+                </p>
+                <a
+                  href="tel:776951100"
+                  dir="ltr"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 border border-white/15 text-brand-amber font-mono font-bold text-sm hover:bg-white/15 transition"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>776951100</span>
+                </a>
               </div>
             </div>
           </div>

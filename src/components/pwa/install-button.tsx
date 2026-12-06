@@ -10,9 +10,10 @@ import {
   CheckCircle2,
   X,
   ExternalLink,
+  Info,
 } from "lucide-react";
 import { sendOrQueueAnalyticsEvent } from "@/lib/offline-store";
-import { generateClientUuid } from "@/lib/utils";
+import { cn, generateClientUuid } from "@/lib/utils";
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -26,13 +27,37 @@ declare global {
   }
 }
 
-function isStandaloneMode(): boolean {
-  if (typeof window === "undefined") return false;
-  return (
+function isRunningStandaloneForTenant(tenantSlug?: string): {
+  isStandalone: boolean;
+  matchesCurrentTenant: boolean;
+} {
+  if (typeof window === "undefined") {
+    return { isStandalone: false, matchesCurrentTenant: false };
+  }
+  const isStandalone =
     window.matchMedia("(display-mode: standalone)").matches ||
     window.matchMedia("(display-mode: fullscreen)").matches ||
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true
-  );
+    (window.navigator as unknown as { standalone?: boolean }).standalone ===
+      true;
+
+  if (!isStandalone) {
+    return { isStandalone: false, matchesCurrentTenant: false };
+  }
+
+  if (!tenantSlug) {
+    return {
+      isStandalone: true,
+      matchesCurrentTenant: window.location.pathname === "/",
+    };
+  }
+
+  const normalized = `/m/${tenantSlug.trim().toLowerCase()}`;
+  const currentPath = window.location.pathname.toLowerCase();
+  return {
+    isStandalone: true,
+    matchesCurrentTenant:
+      currentPath === normalized || currentPath.startsWith(`${normalized}/`),
+  };
 }
 
 function detectEnvironment() {
@@ -83,18 +108,30 @@ function recordTenantPwaInstallOnce(
 
 export function PwaInstallButton({
   tenantName,
+  appTitle: legacyAppTitle,
   tenantId,
+  tenantSlug,
   accentColor,
   compact = false,
+  variant = "solid",
+  label,
+  className,
 }: {
   tenantName?: string;
+  appTitle?: string;
   tenantId?: string;
+  tenantSlug?: string;
   accentColor?: string;
   compact?: boolean;
+  variant?: "outline" | "solid" | "subtle";
+  label?: string;
+  className?: string;
 }) {
+  const resolvedBrandName = tenantName || legacyAppTitle;
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
+  const [isOtherStandalone, setIsOtherStandalone] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -112,9 +149,14 @@ export function PwaInstallButton({
     setEnvInfo(detectEnvironment());
 
     const currentPath = window.location.pathname;
-    if (isStandaloneMode()) {
-      setIsInstalled(true);
-      // Record standalone launch once per tenant if not already recorded via appinstalled
+    const { isStandalone, matchesCurrentTenant } =
+      isRunningStandaloneForTenant(tenantSlug);
+
+    setIsInstalled(isStandalone && matchesCurrentTenant);
+    setIsOtherStandalone(isStandalone && !matchesCurrentTenant);
+
+    // Record standalone_launch ONLY when launched inside THIS tenant's standalone PWA
+    if (isStandalone && matchesCurrentTenant) {
       recordTenantPwaInstallOnce(tenantId, "standalone_launch");
     }
 
@@ -166,7 +208,7 @@ export function PwaInstallButton({
       window.removeEventListener("menuz:installprompt", handleCustomCaptured);
       window.removeEventListener("appinstalled", handleInstalled);
     };
-  }, [tenantId]);
+  }, [tenantId, tenantSlug]);
 
   const triggerNativeInstall = useCallback(async () => {
     const activePrompt =
@@ -199,7 +241,10 @@ export function PwaInstallButton({
 
   if (isInstalled) return null;
 
-  const appTitle = tenantName ? `منيو ${tenantName}` : "تطبيق مينوز";
+  const appTitle = resolvedBrandName
+    ? `منيو ${resolvedBrandName}`
+    : "تطبيق مينوز";
+  const buttonLabel = label || (compact ? "تثبيت" : "تثبيت التطبيق");
 
   const modalContent =
     modalOpen && mounted ? (
@@ -222,7 +267,8 @@ export function PwaInstallButton({
               <div>
                 <h3 className="font-extrabold text-lg">تثبيت {appTitle}</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-300">
-                  تطبيق مستقل بأيقونة وهوية {tenantName || "المنيو"} وتصفح دون اتصال
+                  تطبيق مستقل بأيقونة وهوية {resolvedBrandName || "المنيو"} وتصفح
+                  دون اتصال
                 </p>
               </div>
             </div>
@@ -235,6 +281,17 @@ export function PwaInstallButton({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {isOtherStandalone && (
+            <div className="rounded-2xl p-3 bg-amber-500/15 border border-amber-500/35 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                أنت تتصفح حالياً من داخل تطبيق آخر مثبت. لتثبيت «
+                {resolvedBrandName || "هذا المنيو"}» كتطبيق مستقل منفصل، افتح
+                رابطه في المتصفح الرئيسي ثم اختر التثبيت.
+              </span>
+            </div>
+          )}
 
           {deferredPrompt ? (
             <div className="space-y-4">
@@ -251,7 +308,9 @@ export function PwaInstallButton({
               >
                 <Download className="w-4 h-4" />
                 <span>
-                  {isInstalling ? "جارٍ فتح نافذة التثبيت..." : "تثبيت التطبيق الآن"}
+                  {isInstalling
+                    ? "جارٍ فتح نافذة التثبيت..."
+                    : "تثبيت التطبيق الآن"}
                 </span>
               </button>
             </div>
@@ -286,14 +345,17 @@ export function PwaInstallButton({
                 <PlusSquare className="w-5 h-5 text-brand-orange shrink-0" />
                 <span>
                   2. اختر{" "}
-                  <strong>«إضافة إلى الشاشة الرئيسية» (Add to Home Screen)</strong>.
+                  <strong>
+                    «إضافة إلى الشاشة الرئيسية» (Add to Home Screen)
+                  </strong>
+                  .
                 </span>
               </div>
               <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-100 dark:bg-white/5">
                 <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
                 <span>
                   3. اضغط <strong>إضافة (Add)</strong> ليظهر التطبيق بشعار{" "}
-                  {tenantName || "المطعم"} الكامل.
+                  {resolvedBrandName || "المطعم"} الكامل.
                 </span>
               </div>
             </div>
@@ -310,7 +372,7 @@ export function PwaInstallButton({
                 </p>
                 <p>
                   2. اختر <strong>«تثبيت التطبيق» (Install app)</strong> ليتم
-                  تثبيته كتطبيق مستقل خاص بـ {tenantName || "المنيو"}.
+                  تثبيته كتطبيق مستقل خاص بـ {resolvedBrandName || "المنيو"}.
                 </p>
               </div>
               <button
@@ -332,25 +394,37 @@ export function PwaInstallButton({
       <button
         type="button"
         onClick={() => {
-          if (deferredPrompt) {
+          if (deferredPrompt && !isOtherStandalone) {
             void triggerNativeInstall();
           } else {
             setModalOpen(true);
           }
         }}
         disabled={isInstalling}
-        className={
+        className={cn(
           compact
             ? "inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold text-white border border-white/20 backdrop-blur-md transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-60"
-            : "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-lg transition hover:opacity-95 active:scale-[0.98] disabled:opacity-60"
+            : variant === "outline"
+              ? "inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold border border-navy-700/20 dark:border-white/15 bg-white/70 dark:bg-white/5 hover:border-brand-orange/60 text-navy-700 dark:text-white transition"
+              : variant === "subtle"
+                ? "inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-navy-600 dark:text-slate-300 hover:text-brand-orange transition"
+                : "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-lg transition hover:opacity-95 active:scale-[0.98] disabled:opacity-60",
+          className
+        )}
+        style={
+          compact || variant === "solid"
+            ? { backgroundColor: accentColor || "#FF7A00" }
+            : undefined
         }
-        style={{
-          backgroundColor: accentColor || "#FF7A00",
-        }}
         title={`تثبيت ${appTitle}`}
       >
-        <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>{compact ? "تثبيت" : "تثبيت التطبيق"}</span>
+        <Download
+          className={cn(
+            "w-3.5 h-3.5 shrink-0",
+            !compact && variant !== "solid" && "text-brand-orange"
+          )}
+        />
+        <span>{buttonLabel}</span>
       </button>
 
       {mounted && modalContent ? createPortal(modalContent, document.body) : null}
@@ -382,7 +456,9 @@ export function PwaOnboardingHint({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (isStandaloneMode()) return;
+    const { isStandalone, matchesCurrentTenant } =
+      isRunningStandaloneForTenant(tenantSlug);
+    if (isStandalone && matchesCurrentTenant) return;
     if (localStorage.getItem(storageKey) === "1") return;
 
     const env = detectEnvironment();
@@ -439,7 +515,7 @@ export function PwaOnboardingHint({
       window.removeEventListener("menuz:installprompt", onCustomPrompt);
       window.removeEventListener("appinstalled", onInstalled);
     };
-  }, [storageKey]);
+  }, [storageKey, tenantSlug]);
 
   const dismiss = () => {
     try {

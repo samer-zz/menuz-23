@@ -1,8 +1,13 @@
 import { redirect } from "next/navigation";
 import { createServerSupabase } from "@/lib/supabase/server";
 import { SuperAdminClient } from "@/components/admin/super-admin-client";
+import {
+  DEFAULT_FEEDBACK_PAGE_SIZE,
+  queryPaginatedFeedbackAndStats,
+} from "@/lib/menu-feedback-service";
 import type {
   ContactMessage,
+  FeedbackPaginationMeta,
   MenuFeedback,
   MenuItem,
   PlatformAnalyticsSummary,
@@ -44,6 +49,9 @@ function makeFallbackPlatformSummary(): PlatformAnalyticsSummary {
     feedback_summary: {
       total_count: 0,
       avg_rating: 0,
+      positive_count: 0,
+      positive_pct: 0,
+      with_notes_count: 0,
       stars_1: 0,
       stars_2: 0,
       stars_3: 0,
@@ -77,7 +85,7 @@ export default async function AdminPage() {
     summaryRes,
     topItemsRes,
     messagesRes,
-    feedbackRes,
+    initialFeedbackResult,
   ] = await Promise.all([
     supabase
       .from("tenants")
@@ -100,16 +108,38 @@ export default async function AdminPage() {
       .select("*")
       .order("created_at", { ascending: false })
       .limit(150),
-    supabase
-      .from("menu_feedback")
-      .select("*, tenants(name_ar, slug)")
-      .order("created_at", { ascending: false })
-      .limit(200),
+    queryPaginatedFeedbackAndStats(supabase, {
+      tenantId: null,
+      rating: null,
+      channel: null,
+      period: "all",
+      search: null,
+      page: 1,
+      pageSize: DEFAULT_FEEDBACK_PAGE_SIZE,
+      cursor: null,
+      cutoffIso: null,
+    }),
   ]);
 
   const platformSummary =
     (summaryRes.data as PlatformAnalyticsSummary | null) ??
     makeFallbackPlatformSummary();
+
+  const initialFeedback: MenuFeedback[] = initialFeedbackResult.ok
+    ? initialFeedbackResult.feedback
+    : [];
+
+  const feedbackPagination: FeedbackPaginationMeta = initialFeedbackResult.ok
+    ? initialFeedbackResult.pagination
+    : {
+        page: 1,
+        pageSize: DEFAULT_FEEDBACK_PAGE_SIZE,
+        totalCount: null,
+        totalPages: null,
+        hasMore: false,
+        nextCursor: null,
+        cutoffIso: null,
+      };
 
   return (
     <SuperAdminClient
@@ -119,7 +149,14 @@ export default async function AdminPage() {
       items={(topItemsRes.data as MenuItem[]) ?? []}
       platformSummary={platformSummary}
       messages={(messagesRes.data as ContactMessage[]) ?? []}
-      feedback={(feedbackRes.data as MenuFeedback[]) ?? []}
+      feedback={initialFeedback}
+      feedbackSummary={
+        initialFeedbackResult.ok ? initialFeedbackResult.summary : null
+      }
+      feedbackStatsAvailable={
+        initialFeedbackResult.ok ? initialFeedbackResult.statsAvailable : false
+      }
+      feedbackPagination={feedbackPagination}
     />
   );
 }
