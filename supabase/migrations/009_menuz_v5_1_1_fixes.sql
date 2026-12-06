@@ -30,11 +30,21 @@
 --        Enriches `feedback_summary` with `positive_count`, `positive_pct`,
 --        `with_notes_count`, `whatsapp_count`, and `sms_count` + NULL-safe role guard.
 --
--- 4. New Function Signature:
---      public.get_menu_feedback_stats(uuid, integer, text, text, text)
+-- 4. New Function Signature #1:
+--      public.get_menu_feedback_stats(uuid, integer, text, text, text, timestamptz default null)
 --      Rationale:
 --        Computes exact full-dataset KPI aggregations across all active server filters
---        (tenant, rating, period, search, share_channel) exclusively for Super Admin / service_role.
+--        (tenant, rating, period, search, share_channel) using an explicit unified
+--        `p_since` cutoff timestamp so row queries and KPI stats share the exact same
+--        time boundary exclusively for Super Admin / service_role.
+--
+-- 5. New Function Signature #2:
+--      public.seed_rich_showcase_menu_if_empty(uuid, boolean default false)
+--      Rationale:
+--        Executes cross-instance atomic demo/template seeding inside a single PostgreSQL
+--        transaction protected by `pg_advisory_xact_lock` scoped to `p_tenant_id`,
+--        verifying all 5 content tables are empty before inserting and rolling back
+--        100% of changes on any failure without relying on `created_at` or local mutexes.
 --
 -- Strictly zero destructive DDL (no DROP TABLE, no DROP COLUMN, no data deletion).
 -- ============================================================
@@ -59,6 +69,10 @@ end $$;
 create index if not exists idx_menu_feedback_channel_created_desc
   on public.menu_feedback (share_channel, created_at desc)
   where share_channel is not null;
+
+-- Composite index supporting deterministic keyset cursor pagination (created_at DESC, id DESC)
+create index if not exists idx_menu_feedback_created_id_desc
+  on public.menu_feedback (created_at desc, id desc);
 
 -- Pre-flight dependency check before dropping 6-arg submit_menu_feedback overload
 do $$
@@ -104,9 +118,8 @@ declare
   v_ts timestamptz := now();
   v_id uuid;
 begin
-  -- Defense-in-depth: strictly restrict feedback insertion to service_role (and DB migration owner)
-  if coalesce(auth.role(), '') <> 'service_role'
-     and current_user not in ('postgres', 'supabase_admin') then
+  -- Defense-in-depth: strictly restrict feedback insertion to service_role
+  if coalesce(auth.role(), '') <> 'service_role' then
     raise exception 'Forbidden: submit_menu_feedback requires service_role' using errcode = '42501';
   end if;
 
@@ -172,12 +185,36 @@ revoke all on function public.submit_menu_feedback(uuid, uuid, integer, text, te
 grant execute on function public.submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz, text) to service_role;
 
 -- 2. Exact Full-Table / Filtered Menu Feedback Aggregation RPC (Super Admin / service_role Exclusive)
+--    Accepts unified `p_since` cutoff timestamp so row queries and KPIs share the exact same boundary.
+do $$
+declare
+  v_old_stats_oid oid;
+  v_dep_list text;
+begin
+  v_old_stats_oid := to_regprocedure('public.get_menu_feedback_stats(uuid,integer,text,text,text)');
+  if v_old_stats_oid is not null then
+    select string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), ', ')
+    into v_dep_list
+    from pg_depend d
+    where d.refclassid = 'pg_proc'::regclass
+      and d.refobjid = v_old_stats_oid
+      and d.deptype not in ('i', 'p', 'e');
+
+    if v_dep_list is not null then
+      raise exception 'Cannot drop 5-arg get_menu_feedback_stats: dependent objects exist: %', v_dep_list;
+    end if;
+  end if;
+end $$;
+
+drop function if exists public.get_menu_feedback_stats(uuid, integer, text, text, text);
+
 create or replace function public.get_menu_feedback_stats(
   p_tenant_id uuid default null,
   p_rating integer default null,
   p_period text default 'all',
   p_search text default null,
-  p_share_channel text default null
+  p_share_channel text default null,
+  p_since timestamptz default null
 )
 returns jsonb
 language plpgsql
@@ -186,6 +223,7 @@ security definer
 set search_path = public
 as $$
 declare
+  v_period text := coalesce(nullif(btrim(p_period), ''), 'all');
   v_since timestamptz := null;
   v_clean_search text := nullif(left(btrim(regexp_replace(coalesce(p_search, ''), '[%_\\]', '', 'g')), 80), '');
   v_clean_channel text := lower(nullif(btrim(coalesce(p_share_channel, '')), ''));
@@ -201,15 +239,23 @@ begin
     raise exception 'Invalid rating filter' using errcode = '22023';
   end if;
 
+  if v_period not in ('all', '24h', '7d', '30d') then
+    raise exception 'Invalid period filter' using errcode = '22023';
+  end if;
+
   if v_clean_channel is not null and v_clean_channel not in ('whatsapp', 'sms', 'general') then
     raise exception 'Invalid share_channel filter' using errcode = '22023';
   end if;
 
-  if p_period = '24h' then
+  if v_period = 'all' then
+    v_since := null;
+  elsif p_since is not null then
+    v_since := p_since;
+  elsif v_period = '24h' then
     v_since := now() - interval '24 hours';
-  elsif p_period = '7d' then
+  elsif v_period = '7d' then
     v_since := now() - interval '7 days';
-  elsif p_period = '30d' then
+  elsif v_period = '30d' then
     v_since := now() - interval '30 days';
   end if;
 
@@ -239,8 +285,8 @@ begin
 end;
 $$;
 
-revoke all on function public.get_menu_feedback_stats(uuid, integer, text, text, text) from public, anon;
-grant execute on function public.get_menu_feedback_stats(uuid, integer, text, text, text) to authenticated, service_role;
+revoke all on function public.get_menu_feedback_stats(uuid, integer, text, text, text, timestamptz) from public, anon;
+grant execute on function public.get_menu_feedback_stats(uuid, integer, text, text, text, timestamptz) to authenticated, service_role;
 
 -- Update get_platform_analytics_summary so feedback_summary includes exact channel & notes breakdown
 -- and uses NULL-safe coalesce(auth.role(), '') Super Admin / service_role authorization check
@@ -563,3 +609,371 @@ $$;
 
 revoke all on function public.reorder_tenant_entities(uuid, text, uuid[], uuid) from public, anon;
 grant execute on function public.reorder_tenant_entities(uuid, text, uuid[], uuid) to authenticated, service_role;
+
+-- 4. Cross-Instance Atomic Demo / Showcase Menu Seeding RPC
+--    Protected by a deterministic 64-bit PostgreSQL transaction-level advisory lock
+--    (`pg_advisory_xact_lock`) scoped to `p_tenant_id` so concurrent requests across
+--    multiple serverless instances serialize cleanly at the database engine level.
+create or replace function public.seed_rich_showcase_menu_if_empty(
+  p_tenant_id uuid,
+  p_is_platform_demo boolean default false
+)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  v_lock_key bigint;
+  v_has_existing boolean := false;
+  v_step text := 'precheck';
+  v_cat_main_id uuid;
+  v_cat_drinks_id uuid;
+  v_cat_desserts_id uuid;
+begin
+  -- Strictly restrict seeding to service_role or Super Admin.
+  -- Note: never use `current_user` inside SECURITY DEFINER (where current_user = function owner).
+  if coalesce(auth.role(), '') <> 'service_role' then
+    if auth.uid() is null or not public.is_super_admin() then
+      raise exception 'Forbidden: seed_rich_showcase_menu_if_empty requires super_admin or service_role'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  if p_tenant_id is null then
+    return jsonb_build_object(
+      'ok', false,
+      'status', 'failed',
+      'seeded', false,
+      'skippedExisting', false,
+      'failedStep', 'precheck',
+      'error', 'معرف الجهة غير صالح لعملية التهيئة'
+    );
+  end if;
+
+  -- Acquire deterministic 64-bit transaction-level advisory lock for this tenant.
+  -- Any concurrent transaction on any Vercel/Supabase backend for the same tenant_id
+  -- blocks here until the holder commits or rolls back.
+  v_lock_key := ('x' || substr(md5('menuz_demo_seed:' || p_tenant_id::text), 1, 16))::bit(64)::bigint;
+  perform pg_advisory_xact_lock(v_lock_key);
+
+  if not exists (select 1 from public.tenants where id = p_tenant_id) then
+    return jsonb_build_object(
+      'ok', false,
+      'status', 'failed',
+      'seeded', false,
+      'skippedExisting', false,
+      'failedStep', 'precheck',
+      'error', 'الجهة المطلوبة غير موجودة'
+    );
+  end if;
+
+  -- Check all 5 tenant content tables AFTER acquiring the advisory lock (fresh MVCC snapshot).
+  -- Never overwrite, modify, or delete pre-existing full or partial tenant data.
+  select (
+    exists (select 1 from public.categories where tenant_id = p_tenant_id)
+    or exists (select 1 from public.menu_items where tenant_id = p_tenant_id)
+    or exists (select 1 from public.offers where tenant_id = p_tenant_id)
+    or exists (select 1 from public.wallets where tenant_id = p_tenant_id)
+    or exists (select 1 from public.notifications where tenant_id = p_tenant_id)
+  )
+  into v_has_existing;
+
+  if v_has_existing then
+    return jsonb_build_object(
+      'ok', true,
+      'status', 'skipped_existing',
+      'seeded', false,
+      'skippedExisting', true
+    );
+  end if;
+
+  -- Atomic subtransaction: if ANY insert fails, PostgreSQL rolls back 100% of persistent
+  -- changes inside this BEGIN..EXCEPTION block automatically.
+  begin
+    v_step := 'categories';
+
+    insert into public.categories (tenant_id, name, description, sort_order, is_active)
+    values (
+      p_tenant_id,
+      'وجبات رئيسية وبرجر',
+      'برجر سماش طازج، ساندويتشات، ومقرمشات ساخنة',
+      1,
+      true
+    )
+    returning id into v_cat_main_id;
+
+    insert into public.categories (tenant_id, name, description, sort_order, is_active)
+    values (
+      p_tenant_id,
+      'مشروبات وعصائر مختصة',
+      'عصائر طبيعية متعددة الأحجام ومشروبات مثلجة بالنكهات',
+      2,
+      true
+    )
+    returning id into v_cat_drinks_id;
+
+    insert into public.categories (tenant_id, name, description, sort_order, is_active)
+    values (
+      p_tenant_id,
+      'حلويات ومخبوزات',
+      'تحلية يومية طازجة تكمل وجبتك',
+      3,
+      true
+    )
+    returning id into v_cat_desserts_id;
+
+    v_step := 'menu_items';
+
+    insert into public.menu_items (
+      tenant_id,
+      category_id,
+      name,
+      ingredients,
+      price,
+      original_price,
+      image_url,
+      is_available,
+      is_featured,
+      featured_sort_order,
+      badges,
+      sort_order,
+      variants,
+      modifier_groups
+    )
+    values
+      (
+        p_tenant_id,
+        v_cat_main_id,
+        'برجر سماش كلاسيك دبل',
+        'شريحتان لحم بقري طازج، جبن شيدر ذائب، مخلل وصوص خاص في خبز بريوش محمص',
+        1800,
+        2200,
+        'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=900&q=80',
+        true,
+        true,
+        1,
+        ARRAY['best_seller', 'limited_offer']::text[],
+        1,
+        '[]'::jsonb,
+        '[
+          {
+            "id": "grp-burger-extras",
+            "name": "إضافات اختيارية",
+            "group_kind": "extra",
+            "required": false,
+            "selection_type": "multiple",
+            "min_selection": 0,
+            "max_selection": 3,
+            "sort_order": 1,
+            "options": [
+              {"id": "opt-cheddar", "name": "إضافة جبن شيدر", "price_delta": 200, "is_available": true, "sort_order": 1},
+              {"id": "opt-jalapeno", "name": "شرائح هالبينو", "price_delta": 100, "is_available": true, "sort_order": 2},
+              {"id": "opt-truffle", "name": "صوص ترافل مدخن", "price_delta": 250, "is_available": true, "sort_order": 3}
+            ]
+          }
+        ]'::jsonb
+      ),
+      (
+        p_tenant_id,
+        v_cat_main_id,
+        'بطاطس كرسبي مقرمشة',
+        'بطاطس طازجة مقرمشة بلمسة بهارات الكاجون الخاصة',
+        500,
+        null,
+        'https://images.unsplash.com/photo-1630384060421-cb20d0e0649d?auto=format&fit=crop&w=900&q=80',
+        true,
+        false,
+        0,
+        ARRAY['best_seller']::text[],
+        2,
+        '[]'::jsonb,
+        '[]'::jsonb
+      ),
+      (
+        p_tenant_id,
+        v_cat_drinks_id,
+        'عصير مانجو طبيعي',
+        'مانجو تهامي طبيعي طازج 100% يُحضّر عند الطلب',
+        500,
+        null,
+        'https://images.unsplash.com/photo-1546173159-315724a31696?auto=format&fit=crop&w=900&q=80',
+        true,
+        true,
+        2,
+        ARRAY['best_seller']::text[],
+        1,
+        '[
+          {"id": "var-sm", "name": "صغير", "price": 500, "is_available": true, "sort_order": 1},
+          {"id": "var-md", "name": "وسط", "price": 700, "is_available": true, "sort_order": 2},
+          {"id": "var-lg", "name": "كبير", "price": 1000, "is_available": true, "sort_order": 3}
+        ]'::jsonb,
+        '[]'::jsonb
+      ),
+      (
+        p_tenant_id,
+        v_cat_drinks_id,
+        'كركديه مثلج بالنكهات',
+        'مشروب كركديه بارد ومنعش بنكهات الفواكه الطبيعية',
+        600,
+        null,
+        'https://images.unsplash.com/photo-1556679343-c7306c1976bc?auto=format&fit=crop&w=900&q=80',
+        true,
+        true,
+        3,
+        ARRAY['new']::text[],
+        2,
+        '[]'::jsonb,
+        '[
+          {
+            "id": "grp-flavor",
+            "name": "اختر النكهة",
+            "group_kind": "flavor",
+            "required": true,
+            "selection_type": "single",
+            "min_selection": 1,
+            "max_selection": 1,
+            "sort_order": 1,
+            "options": [
+              {"id": "opt-peach", "name": "خوخ", "price_delta": 0, "is_available": true, "sort_order": 1},
+              {"id": "opt-berry", "name": "توت", "price_delta": 0, "is_available": true, "sort_order": 2},
+              {"id": "opt-cherry", "name": "كرز", "price_delta": 0, "is_available": true, "sort_order": 3},
+              {"id": "opt-pineapple", "name": "أناناس", "price_delta": 0, "is_available": true, "sort_order": 4}
+            ]
+          }
+        ]'::jsonb
+      ),
+      (
+        p_tenant_id,
+        v_cat_drinks_id,
+        'سبانش لاتيه مثلج',
+        'إسبريسو مختص مع حليب مكثف محلى ومكعبات الثلج',
+        900,
+        null,
+        'https://images.unsplash.com/photo-1461023058943-07fcbe16d735?auto=format&fit=crop&w=900&q=80',
+        true,
+        false,
+        0,
+        ARRAY['new']::text[],
+        3,
+        '[
+          {"id": "var-latte-reg", "name": "وسط", "price": 900, "is_available": true, "sort_order": 1},
+          {"id": "var-latte-lg", "name": "كبير", "price": 1200, "is_available": true, "sort_order": 2}
+        ]'::jsonb,
+        '[]'::jsonb
+      ),
+      (
+        p_tenant_id,
+        v_cat_desserts_id,
+        'تشيز كيك التوت البري',
+        'طبقة جبن كريمية غنية فوق بسكويت الزبدة مع صوص التوت الطبيعي',
+        1400,
+        null,
+        'https://images.unsplash.com/photo-1533134242443-d4fd215305ad?auto=format&fit=crop&w=900&q=80',
+        true,
+        true,
+        4,
+        ARRAY['best_seller']::text[],
+        1,
+        '[]'::jsonb,
+        '[]'::jsonb
+      );
+
+    if coalesce(p_is_platform_demo, false) then
+      v_step := 'offers';
+
+      insert into public.offers (
+        tenant_id,
+        title,
+        description,
+        discount_text,
+        badge_text,
+        is_active
+      )
+      values
+        (
+          p_tenant_id,
+          'خصم 20% على وجبات البرجر المزدوج',
+          'استمتع بخصم فوري لفترة محدودة عند الطلب عبر المنيو الرقمي',
+          'خصم 20%',
+          'عرض اليوم',
+          true
+        ),
+        (
+          p_tenant_id,
+          'قهوة + تشيز كيك بسعر خاص',
+          'اطلب سبانش لاتيه مع تشيز كيك التوت واستفد من العرض المسائي',
+          'عرض خاص',
+          'باقة التوفير',
+          true
+        );
+
+      v_step := 'wallets';
+
+      insert into public.wallets (
+        tenant_id,
+        name,
+        account_number,
+        account_name,
+        is_active,
+        sort_order
+      )
+      values
+        (
+          p_tenant_id,
+          'محفظة جيب (نموذج تجريبي)',
+          '776951100',
+          'مطعم مينوز التجريبي',
+          true,
+          1
+        ),
+        (
+          p_tenant_id,
+          'كريمي ام فلوس (نموذج تجريبي)',
+          '300455890',
+          'مطعم مينوز التجريبي',
+          true,
+          2
+        );
+
+      v_step := 'notifications';
+
+      insert into public.notifications (
+        tenant_id,
+        title,
+        body,
+        expires_at
+      )
+      values (
+        p_tenant_id,
+        'أهلاً بكم في المنيو التفاعلي لمنصة مينوز!',
+        'جرّب تبديل أنماط العرض (بطاقات / قائمة / كلاسيكي)، تخصيص الأحجام والنكهات، وإرسال الفاتورة عبر WhatsApp أو SMS.',
+        now() + interval '30 days'
+      );
+    end if;
+  exception
+    when others then
+      -- All persistent changes inside the BEGIN block are automatically rolled back by PostgreSQL.
+      return jsonb_build_object(
+        'ok', false,
+        'status', 'failed',
+        'seeded', false,
+        'skippedExisting', false,
+        'failedStep', v_step,
+        'sqlstate', SQLSTATE,
+        'error', SQLERRM
+      );
+  end;
+
+  return jsonb_build_object(
+    'ok', true,
+    'status', 'seeded',
+    'seeded', true,
+    'skippedExisting', false
+  );
+end;
+$$;
+
+revoke all on function public.seed_rich_showcase_menu_if_empty(uuid, boolean) from public, anon;
+grant execute on function public.seed_rich_showcase_menu_if_empty(uuid, boolean) to authenticated, service_role;

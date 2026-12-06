@@ -392,18 +392,21 @@ test("v5.1.1 Menu Reorder API: enforces single-category & featured integrity", a
 
 test("v5.1.1 Demo Seed Helper: strictly non-destructive when tenant already has data", async () => {
   const demoSeed = loadTsModule("src/lib/demo-seed.ts");
-  let insertCalled = false;
+  let rpcArgs = null;
 
   const mockExistingSupabase = {
-    from: () => ({
-      select: () => ({
-        eq: async () => ({ count: 3 }),
-      }),
-      insert: () => {
-        insertCalled = true;
-        return { select: () => ({ single: async () => ({ data: { id: "x" } }) }) };
-      },
-    }),
+    rpc: async (fnName, args) => {
+      rpcArgs = { fnName, args };
+      return {
+        data: {
+          ok: true,
+          status: "skipped_existing",
+          seeded: false,
+          skippedExisting: true,
+        },
+        error: null,
+      };
+    },
   };
 
   const res = await demoSeed.seedRichShowcaseMenuIfEmpty(
@@ -411,9 +414,11 @@ test("v5.1.1 Demo Seed Helper: strictly non-destructive when tenant already has 
     "b43c90a0-b837-4470-b536-8c8dc57bd428",
     { isPlatformDemo: true }
   );
+  assert.equal(rpcArgs?.fnName, "seed_rich_showcase_menu_if_empty");
+  assert.equal(res.ok, true);
+  assert.equal(res.status, "skipped_existing");
   assert.equal(res.seeded, false);
   assert.equal(res.skippedExisting, true);
-  assert.equal(insertCalled, false);
 });
 
 test("v5.1.1 Preserved v5.0 + v5.1 UI & PWA Contracts", () => {

@@ -98,6 +98,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             ok: false,
+            seedStatus: seedRes.status,
             error: seedRes.error || "تعذر تهيئة بيانات المنيو التجريبي",
           },
           { status: 500 }
@@ -108,6 +109,7 @@ export async function POST(request: NextRequest) {
         ok: true,
         slug: "demo",
         url: "/m/demo",
+        seedStatus: seedRes.status,
         seeded: seedRes.seeded,
         skippedExisting: seedRes.skippedExisting,
       });
@@ -156,6 +158,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           ok: false,
+          seedStatus: seedRes.status,
           error: seedRes.error || "تعذر تهيئة أصناف المنيو التجريبي",
         },
         { status: 500 }
@@ -166,6 +169,7 @@ export async function POST(request: NextRequest) {
       ok: true,
       slug: "demo",
       url: "/m/demo",
+      seedStatus: seedRes.status,
       seeded: seedRes.seeded,
       skippedExisting: seedRes.skippedExisting,
     });

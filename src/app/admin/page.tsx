@@ -3,7 +3,7 @@ import { createServerSupabase } from "@/lib/supabase/server";
 import { SuperAdminClient } from "@/components/admin/super-admin-client";
 import {
   DEFAULT_FEEDBACK_PAGE_SIZE,
-  fetchFullDatasetFeedbackStats,
+  queryPaginatedFeedbackAndStats,
 } from "@/lib/menu-feedback-service";
 import type {
   ContactMessage,
@@ -85,8 +85,7 @@ export default async function AdminPage() {
     summaryRes,
     topItemsRes,
     messagesRes,
-    feedbackRes,
-    feedbackStatsOutcome,
+    initialFeedbackResult,
   ] = await Promise.all([
     supabase
       .from("tenants")
@@ -109,18 +108,16 @@ export default async function AdminPage() {
       .select("*")
       .order("created_at", { ascending: false })
       .limit(150),
-    supabase
-      .from("menu_feedback")
-      .select("*, tenants(name_ar, slug)", { count: "exact" })
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(0, DEFAULT_FEEDBACK_PAGE_SIZE - 1),
-    fetchFullDatasetFeedbackStats(supabase, {
+    queryPaginatedFeedbackAndStats(supabase, {
       tenantId: null,
       rating: null,
       channel: null,
       period: "all",
       search: null,
+      page: 1,
+      pageSize: DEFAULT_FEEDBACK_PAGE_SIZE,
+      cursor: null,
+      cutoffIso: null,
     }),
   ]);
 
@@ -128,27 +125,21 @@ export default async function AdminPage() {
     (summaryRes.data as PlatformAnalyticsSummary | null) ??
     makeFallbackPlatformSummary();
 
-  const initialFeedback = (feedbackRes.data as MenuFeedback[]) ?? [];
-  const exactCount =
-    typeof feedbackRes.count === "number"
-      ? feedbackRes.count
-      : feedbackStatsOutcome.summary
-        ? feedbackStatsOutcome.summary.total_count
-        : null;
+  const initialFeedback: MenuFeedback[] = initialFeedbackResult.ok
+    ? initialFeedbackResult.feedback
+    : [];
 
-  const feedbackPagination: FeedbackPaginationMeta = {
-    page: 1,
-    pageSize: DEFAULT_FEEDBACK_PAGE_SIZE,
-    totalCount: exactCount,
-    totalPages:
-      typeof exactCount === "number"
-        ? Math.max(1, Math.ceil(exactCount / DEFAULT_FEEDBACK_PAGE_SIZE))
-        : null,
-    hasMore:
-      typeof exactCount === "number"
-        ? initialFeedback.length < exactCount
-        : initialFeedback.length === DEFAULT_FEEDBACK_PAGE_SIZE,
-  };
+  const feedbackPagination: FeedbackPaginationMeta = initialFeedbackResult.ok
+    ? initialFeedbackResult.pagination
+    : {
+        page: 1,
+        pageSize: DEFAULT_FEEDBACK_PAGE_SIZE,
+        totalCount: null,
+        totalPages: null,
+        hasMore: false,
+        nextCursor: null,
+        cutoffIso: null,
+      };
 
   return (
     <SuperAdminClient
@@ -159,8 +150,12 @@ export default async function AdminPage() {
       platformSummary={platformSummary}
       messages={(messagesRes.data as ContactMessage[]) ?? []}
       feedback={initialFeedback}
-      feedbackSummary={feedbackStatsOutcome.summary}
-      feedbackStatsAvailable={feedbackStatsOutcome.statsAvailable}
+      feedbackSummary={
+        initialFeedbackResult.ok ? initialFeedbackResult.summary : null
+      }
+      feedbackStatsAvailable={
+        initialFeedbackResult.ok ? initialFeedbackResult.statsAvailable : false
+      }
       feedbackPagination={feedbackPagination}
     />
   );

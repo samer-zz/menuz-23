@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
+  FeedbackCursor,
   FeedbackPaginationMeta,
   FeedbackSummaryStats,
   MenuFeedbackRow,
@@ -9,12 +10,33 @@ import type {
 export const DEFAULT_FEEDBACK_PAGE_SIZE = 25;
 export const MAX_FEEDBACK_PAGE_SIZE = 100;
 
+const ISO_TIMESTAMPTZ_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 export function sanitizeFeedbackSearchQuery(
   raw: string | null | undefined
 ): string | null {
   if (!raw) return null;
   const cleaned = raw.replace(/[%_\\]/g, "").trim().slice(0, 80);
   return cleaned.length > 0 ? cleaned : null;
+}
+
+/**
+ * Computes the period start timestamp ONCE so both the row query and
+ * `get_menu_feedback_stats` evaluate the exact same instant without drift.
+ */
+export function resolveFeedbackPeriodCutoff(
+  period: "all" | "24h" | "7d" | "30d",
+  referenceNowMs: number = Date.now()
+): string | null {
+  if (period === "all") return null;
+  const durationMs =
+    period === "24h"
+      ? 24 * 3600_000
+      : period === "7d"
+        ? 7 * 24 * 3600_000
+        : 30 * 24 * 3600_000;
+  return new Date(referenceNowMs - durationMs).toISOString();
 }
 
 export interface NormalizedFeedbackFilters {
@@ -25,6 +47,8 @@ export interface NormalizedFeedbackFilters {
   search: string | null;
   page: number;
   pageSize: number;
+  cursor: FeedbackCursor | null;
+  cutoffIso: string | null;
 }
 
 export function parseFeedbackQueryParams(
@@ -91,6 +115,37 @@ export function parseFeedbackQueryParams(
     pageSize = Math.min(MAX_FEEDBACK_PAGE_SIZE, Number(rawPageSize));
   }
 
+  const rawCursorCreatedAt = sp.get("cursorCreatedAt")?.trim() || "";
+  const rawCursorId = sp.get("cursorId")?.trim() || "";
+  let cursor: FeedbackCursor | null = null;
+  if (rawCursorCreatedAt || rawCursorId) {
+    if (
+      !rawCursorCreatedAt ||
+      !rawCursorId ||
+      !ISO_TIMESTAMPTZ_RE.test(rawCursorCreatedAt) ||
+      Number.isNaN(Date.parse(rawCursorCreatedAt)) ||
+      !z.string().uuid().safeParse(rawCursorId).success
+    ) {
+      return { ok: false, error: "مؤشر التصفح غير صالح" };
+    }
+    cursor = {
+      createdAt: rawCursorCreatedAt,
+      id: rawCursorId,
+    };
+  }
+
+  const rawCutoff = sp.get("cutoffIso")?.trim() || "";
+  let cutoffIso: string | null = null;
+  if (rawCutoff) {
+    if (
+      !ISO_TIMESTAMPTZ_RE.test(rawCutoff) ||
+      Number.isNaN(Date.parse(rawCutoff))
+    ) {
+      return { ok: false, error: "توقيت بداية الفترة غير صالح" };
+    }
+    cutoffIso = rawPeriod === "all" ? null : rawCutoff;
+  }
+
   const search = sanitizeFeedbackSearchQuery(sp.get("q"));
 
   return {
@@ -103,6 +158,8 @@ export function parseFeedbackQueryParams(
       search,
       page,
       pageSize,
+      cursor,
+      cutoffIso,
     },
   };
 }
@@ -153,7 +210,8 @@ export async function fetchFullDatasetFeedbackStats(
   filters: Pick<
     NormalizedFeedbackFilters,
     "tenantId" | "rating" | "period" | "search" | "channel"
-  >
+  >,
+  sinceIso?: string | null
 ): Promise<{
   summary: FeedbackSummaryStats | null;
   statsAvailable: boolean;
@@ -167,14 +225,31 @@ export async function fetchFullDatasetFeedbackStats(
     };
   }
 
+  const effectiveSince =
+    sinceIso !== undefined
+      ? sinceIso
+      : resolveFeedbackPeriodCutoff(filters.period);
+
   try {
-    const rpcRes = await supabase.rpc("get_menu_feedback_stats", {
+    let rpcRes = await supabase.rpc("get_menu_feedback_stats", {
       p_tenant_id: filters.tenantId,
       p_rating: filters.rating,
       p_period: filters.period,
       p_search: filters.search,
       p_share_channel: filters.channel,
+      p_since: effectiveSince,
     });
+
+    // Backward compatibility if a 5-arg signature without p_since is encountered
+    if (rpcRes.error?.code === "PGRST202") {
+      rpcRes = await supabase.rpc("get_menu_feedback_stats", {
+        p_tenant_id: filters.tenantId,
+        p_rating: filters.rating,
+        p_period: filters.period,
+        p_search: filters.search,
+        p_share_channel: filters.channel,
+      });
+    }
 
     if (rpcRes.error || !rpcRes.data) {
       const code = rpcRes.error?.code || "";
@@ -213,10 +288,90 @@ export async function fetchFullDatasetFeedbackStats(
   }
 }
 
+export async function countFilteredFeedbackRows(
+  supabase: SupabaseClient,
+  filters: Pick<
+    NormalizedFeedbackFilters,
+    "tenantId" | "rating" | "channel" | "search"
+  >,
+  sinceIso: string | null
+): Promise<number | null> {
+  let query = supabase
+    .from("menu_feedback")
+    .select("id", { count: "exact", head: true });
+
+  if (filters.tenantId) {
+    query = query.eq("tenant_id", filters.tenantId);
+  }
+  if (filters.rating !== null) {
+    query = query.eq("rating", filters.rating);
+  }
+  if (filters.channel !== null) {
+    query = query.eq("share_channel", filters.channel);
+  }
+  if (sinceIso) {
+    query = query.gte("created_at", sinceIso);
+  }
+  if (filters.search) {
+    query = query.ilike("comment", `%${filters.search}%`);
+  }
+
+  const res = await query;
+  return typeof res.count === "number" ? res.count : null;
+}
+
+export async function probeHasMoreFeedbackAfterCursor(
+  supabase: SupabaseClient,
+  filters: Pick<
+    NormalizedFeedbackFilters,
+    "tenantId" | "rating" | "channel" | "search"
+  >,
+  sinceIso: string | null,
+  cursor: FeedbackCursor
+): Promise<boolean | null> {
+  let query = supabase
+    .from("menu_feedback")
+    .select("id")
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false });
+
+  if (filters.tenantId) {
+    query = query.eq("tenant_id", filters.tenantId);
+  }
+  if (filters.rating !== null) {
+    query = query.eq("rating", filters.rating);
+  }
+  if (filters.channel !== null) {
+    query = query.eq("share_channel", filters.channel);
+  }
+  if (sinceIso) {
+    query = query.gte("created_at", sinceIso);
+  }
+  if (filters.search) {
+    query = query.ilike("comment", `%${filters.search}%`);
+  }
+
+  if (typeof query.or !== "function") {
+    return null;
+  }
+
+  const probeRes = await query
+    .or(
+      `created_at.lt."${cursor.createdAt}",and(created_at.eq."${cursor.createdAt}",id.lt.${cursor.id})`
+    )
+    .range(0, 0);
+
+  if (probeRes.error || !Array.isArray(probeRes.data)) {
+    return null;
+  }
+  return probeRes.data.length > 0;
+}
+
 export function buildFilteredFeedbackQuery(
   supabase: SupabaseClient,
   selectClause: string,
-  filters: NormalizedFeedbackFilters
+  filters: NormalizedFeedbackFilters,
+  sinceIso: string | null
 ) {
   let query = supabase
     .from("menu_feedback")
@@ -227,31 +382,26 @@ export function buildFilteredFeedbackQuery(
   if (filters.tenantId) {
     query = query.eq("tenant_id", filters.tenantId);
   }
-
   if (filters.rating !== null) {
     query = query.eq("rating", filters.rating);
   }
-
   if (filters.channel !== null) {
     query = query.eq("share_channel", filters.channel);
   }
-
-  if (
-    filters.period === "24h" ||
-    filters.period === "7d" ||
-    filters.period === "30d"
-  ) {
-    const ms =
-      filters.period === "24h"
-        ? 24 * 3600_000
-        : filters.period === "7d"
-          ? 7 * 24 * 3600_000
-          : 30 * 24 * 3600_000;
-    query = query.gte("created_at", new Date(Date.now() - ms).toISOString());
+  if (sinceIso) {
+    query = query.gte("created_at", sinceIso);
   }
-
   if (filters.search) {
     query = query.ilike("comment", `%${filters.search}%`);
+  }
+
+  if (filters.cursor && typeof query.or === "function") {
+    const { createdAt, id } = filters.cursor;
+    query = query.or(
+      `created_at.lt."${createdAt}",and(created_at.eq."${createdAt}",id.lt.${id})`
+    );
+    // Fetch pageSize + 1 rows to determine `hasMore` accurately under keyset cursor pagination
+    return query.range(0, filters.pageSize);
   }
 
   const from = (filters.page - 1) * filters.pageSize;
@@ -261,7 +411,8 @@ export function buildFilteredFeedbackQuery(
 
 export async function queryPaginatedFeedbackAndStats(
   supabase: SupabaseClient,
-  filters: NormalizedFeedbackFilters
+  filters: NormalizedFeedbackFilters,
+  options?: { nowMs?: number }
 ): Promise<
   | {
       ok: true;
@@ -276,42 +427,85 @@ export async function queryPaginatedFeedbackAndStats(
       error: string;
     }
 > {
+  // Compute the cutoff timestamp ONCE so rows and `get_menu_feedback_stats` share the exact same boundary.
+  const unifiedCutoffIso =
+    filters.period === "all"
+      ? null
+      : filters.cutoffIso ??
+        resolveFeedbackPeriodCutoff(filters.period, options?.nowMs);
+
   let rowsRes = await buildFilteredFeedbackQuery(
     supabase,
     "*, tenants(name_ar, slug)",
-    filters
+    filters,
+    unifiedCutoffIso
   );
 
   if (
     rowsRes.error &&
     /tenants|relationship|schema cache/i.test(rowsRes.error.message || "")
   ) {
-    rowsRes = await buildFilteredFeedbackQuery(supabase, "*", filters);
+    rowsRes = await buildFilteredFeedbackQuery(
+      supabase,
+      "*",
+      filters,
+      unifiedCutoffIso
+    );
   }
 
   if (rowsRes.error) {
     return { ok: false, error: "تعذر جلب التقييمات" };
   }
 
-  const rows = ((rowsRes.data ?? []) as unknown) as MenuFeedbackRow[];
-  const statsOutcome = await fetchFullDatasetFeedbackStats(supabase, filters);
+  const rawRows = ((rowsRes.data ?? []) as unknown) as MenuFeedbackRow[];
+  const statsOutcome = await fetchFullDatasetFeedbackStats(
+    supabase,
+    filters,
+    unifiedCutoffIso
+  );
 
-  const exactCount =
-    typeof rowsRes.count === "number"
-      ? rowsRes.count
-      : statsOutcome.summary
-        ? statsOutcome.summary.total_count
-        : null;
+  let rows: MenuFeedbackRow[];
+  let exactCount: number | null;
+  let hasMore: boolean;
 
-  const from = (filters.page - 1) * filters.pageSize;
+  if (filters.cursor) {
+    hasMore = rawRows.length > filters.pageSize;
+    rows = hasMore ? rawRows.slice(0, filters.pageSize) : rawRows;
+
+    if (statsOutcome.summary) {
+      exactCount = statsOutcome.summary.total_count;
+    } else {
+      exactCount = await countFilteredFeedbackRows(
+        supabase,
+        filters,
+        unifiedCutoffIso
+      );
+    }
+  } else {
+    rows = rawRows;
+    exactCount =
+      typeof rowsRes.count === "number"
+        ? rowsRes.count
+        : statsOutcome.summary
+          ? statsOutcome.summary.total_count
+          : null;
+    const from = (filters.page - 1) * filters.pageSize;
+    hasMore =
+      typeof exactCount === "number"
+        ? from + rows.length < exactCount
+        : rows.length === filters.pageSize;
+  }
+
   const totalPages =
     typeof exactCount === "number"
       ? Math.max(1, Math.ceil(exactCount / filters.pageSize))
       : null;
-  const hasMore =
-    typeof exactCount === "number"
-      ? from + rows.length < exactCount
-      : rows.length === filters.pageSize;
+
+  const tailRow = rows.length > 0 ? rows[rows.length - 1] : null;
+  const nextCursor: FeedbackCursor | null =
+    hasMore && tailRow
+      ? { createdAt: tailRow.created_at, id: tailRow.id }
+      : null;
 
   return {
     ok: true,
@@ -325,6 +519,8 @@ export async function queryPaginatedFeedbackAndStats(
       totalCount: exactCount,
       totalPages,
       hasMore,
+      nextCursor,
+      cutoffIso: unifiedCutoffIso,
     },
   };
 }

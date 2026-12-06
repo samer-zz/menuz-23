@@ -40,10 +40,18 @@ import { AnalyticsCharts } from "@/components/dashboard/analytics-charts";
 import { PasswordChangeCard } from "@/components/dashboard/password-change-card";
 import { QrGeneratorModal } from "@/components/dashboard/qr-generator-modal";
 import { TenantMenuManager } from "@/components/dashboard/tenant-menu-manager";
+import {
+  applyDeletedFeedbackState,
+  applyFetchedFeedbackPageState,
+  buildClientFeedbackSearchParams,
+  type ClientFeedbackFilterState,
+  deriveFeedbackTailCursor,
+} from "@/lib/menu-feedback-pagination-client";
 import { cn, formatArabicDate } from "@/lib/utils";
 import type {
   Category,
   ContactMessage,
+  FeedbackCursor,
   FeedbackPaginationMeta,
   FeedbackSummaryStats,
   MenuFeedback,
@@ -58,13 +66,7 @@ import type {
 
 const FEEDBACK_PAGE_SIZE = 25;
 
-interface ActiveFeedbackFilters {
-  tenantId: string;
-  rating: string;
-  channel: string;
-  period: string;
-  search: string;
-}
+type ActiveFeedbackFilters = ClientFeedbackFilterState;
 
 type AdminTab =
   | "overview"
@@ -136,6 +138,11 @@ export function SuperAdminClient({
           : null,
         totalPages: null,
         hasMore: initialFeedback.length >= FEEDBACK_PAGE_SIZE,
+        nextCursor:
+          initialFeedback.length >= FEEDBACK_PAGE_SIZE
+            ? deriveFeedbackTailCursor(initialFeedback)
+            : null,
+        cutoffIso: null,
       }
     );
   const [feedbackTenantFilter, setFeedbackTenantFilter] =
@@ -145,7 +152,7 @@ export function SuperAdminClient({
   const [feedbackChannelFilter, setFeedbackChannelFilter] =
     useState<string>("all");
   const [feedbackPeriodFilter, setFeedbackPeriodFilter] =
-    useState<string>("all");
+    useState<"all" | "24h" | "7d" | "30d">("all");
   const [feedbackSearchInput, setFeedbackSearchInput] = useState<string>("");
   const [loadingFeedbackFilters, setLoadingFeedbackFilters] =
     useState<boolean>(false);
@@ -465,42 +472,12 @@ export function SuperAdminClient({
     toast("تم تحديث حالة الرسالة", "success");
   };
 
-  const buildFeedbackParams = useCallback(
-    (
-      filters: ActiveFeedbackFilters,
-      extra?: { page?: number; pageSize?: number }
-    ) => {
-      const qs = new URLSearchParams();
-      if (typeof extra?.page === "number") {
-        qs.set("page", String(extra.page));
-      }
-      if (typeof extra?.pageSize === "number") {
-        qs.set("pageSize", String(extra.pageSize));
-      }
-      if (filters.tenantId && filters.tenantId !== "all") {
-        qs.set("tenantId", filters.tenantId);
-      }
-      if (filters.rating && filters.rating !== "all") {
-        qs.set("rating", filters.rating);
-      }
-      if (filters.channel && filters.channel !== "all") {
-        qs.set("channel", filters.channel);
-      }
-      if (filters.period && filters.period !== "all") {
-        qs.set("period", filters.period);
-      }
-      if (filters.search.trim().length > 0) {
-        qs.set("q", filters.search.trim());
-      }
-      return qs;
-    },
-    []
-  );
-
   const fetchFeedbackFromServer = useCallback(
     async (opts: {
       page: number;
       append: boolean;
+      cursor?: FeedbackCursor | null;
+      cutoffIso?: string | null;
       filters: ActiveFeedbackFilters;
     }) => {
       const reqId = ++feedbackReqSeqRef.current;
@@ -512,9 +489,11 @@ export function SuperAdminClient({
       setFeedbackFetchError(null);
 
       try {
-        const qs = buildFeedbackParams(opts.filters, {
+        const qs = buildClientFeedbackSearchParams(opts.filters, {
           page: opts.page,
           pageSize: FEEDBACK_PAGE_SIZE,
+          cursor: opts.append ? opts.cursor ?? null : null,
+          cutoffIso: opts.append ? opts.cutoffIso ?? null : null,
         });
         const res = await fetch(`/api/menu-feedback?${qs.toString()}`, {
           cache: "no-store",
@@ -537,37 +516,24 @@ export function SuperAdminClient({
           ? (json.feedback as MenuFeedback[])
           : [];
 
-        if (opts.append) {
-          setFeedbackList((prev) => {
-            const seen = new Set(prev.map((item) => item.id));
-            return [
-              ...prev,
-              ...incomingRows.filter((item) => !seen.has(item.id)),
-            ];
-          });
-        } else {
-          setFeedbackList(incomingRows);
-        }
-
-        const hasFullStats = Boolean(json.statsAvailable && json.summary);
-        setFeedbackStatsAvailable(hasFullStats);
-        setServerFeedbackSummary(
-          hasFullStats ? (json.summary as FeedbackSummaryStats) : null
-        );
-
-        if (json.pagination) {
-          setFeedbackPagination(json.pagination as FeedbackPaginationMeta);
-        } else {
-          setFeedbackPagination({
-            page: opts.page,
+        setFeedbackList((prevList) => {
+          const nextState = applyFetchedFeedbackPageState({
+            prevList,
+            incomingRows,
+            append: opts.append,
+            requestedPage: opts.page,
             pageSize: FEEDBACK_PAGE_SIZE,
-            totalCount: hasFullStats
-              ? Number(json.summary.total_count ?? 0)
-              : null,
-            totalPages: null,
-            hasMore: incomingRows.length === FEEDBACK_PAGE_SIZE,
+            responsePagination: json.pagination as
+              | Partial<FeedbackPaginationMeta>
+              | undefined,
+            responseSummary: json.summary as FeedbackSummaryStats | null,
+            responseStatsAvailable: Boolean(json.statsAvailable),
           });
-        }
+          setFeedbackStatsAvailable(nextState.statsAvailable);
+          setServerFeedbackSummary(nextState.summary);
+          setFeedbackPagination(nextState.pagination);
+          return nextState.feedbackList;
+        });
       } catch {
         if (reqId !== feedbackReqSeqRef.current) return;
         setFeedbackFetchError("تعذر الاتصال بالخادم لجلب التقييمات");
@@ -578,7 +544,7 @@ export function SuperAdminClient({
         }
       }
     },
-    [buildFeedbackParams]
+    []
   );
 
   const applyFeedbackFilterPatch = (patch: Partial<ActiveFeedbackFilters>) => {
@@ -638,12 +604,20 @@ export function SuperAdminClient({
   }, []);
 
   const loadNextFeedbackPage = () => {
-    if (loadingMoreFeedback || loadingFeedbackFilters || !feedbackPagination.hasMore) {
+    if (
+      loadingMoreFeedback ||
+      loadingFeedbackFilters ||
+      !feedbackPagination.hasMore
+    ) {
       return;
     }
+    const cursor =
+      feedbackPagination.nextCursor ?? deriveFeedbackTailCursor(feedbackList);
     void fetchFeedbackFromServer({
       page: feedbackPagination.page + 1,
       append: true,
+      cursor,
+      cutoffIso: feedbackPagination.cutoffIso ?? null,
       filters: {
         tenantId: feedbackTenantFilter,
         rating: feedbackRatingFilter,
@@ -662,70 +636,44 @@ export function SuperAdminClient({
       period: feedbackPeriodFilter,
       search: feedbackSearchInput,
     };
-    const delParams = buildFeedbackParams(currentFilters);
-    delParams.set("id", id);
+
+    const remainingPreview = feedbackList.filter((f) => f.id !== id);
+    const remainingTailCursor = deriveFeedbackTailCursor(remainingPreview);
+
+    const delParams = buildClientFeedbackSearchParams(currentFilters, {
+      deleteId: id,
+      cursor: remainingTailCursor,
+      cutoffIso: feedbackPagination.cutoffIso ?? null,
+    });
 
     const res = await fetch(`/api/menu-feedback?${delParams.toString()}`, {
       method: "DELETE",
     });
-    if (!res.ok) {
-      toast("تعذر حذف التقييم", "error");
+    const delJson = await res.json().catch(() => null);
+    if (!res.ok || !delJson?.ok) {
+      toast(delJson?.error || "تعذر حذف التقييم", "error");
       return;
     }
 
-    const remainingLocal = feedbackList.filter((f) => f.id !== id);
-    setFeedbackList(remainingLocal);
+    const reconciled = applyDeletedFeedbackState({
+      prevList: feedbackList,
+      deletedId: id,
+      prevPagination: feedbackPagination,
+      deleteResponse: delJson,
+    });
+
+    setFeedbackList(reconciled.feedbackList);
+    setFeedbackStatsAvailable(reconciled.statsAvailable);
+    setServerFeedbackSummary(reconciled.summary);
+    setFeedbackPagination(reconciled.pagination);
     toast("تم حذف التقييم", "info");
 
-    // Always re-fetch exact server stats under active filters after deletion
-    try {
-      const statsQs = buildFeedbackParams(currentFilters, {
+    if (reconciled.shouldReloadFirstPage) {
+      void fetchFeedbackFromServer({
         page: 1,
-        pageSize: remainingLocal.length === 0 ? FEEDBACK_PAGE_SIZE : 1,
+        append: false,
+        filters: currentFilters,
       });
-      const refreshRes = await fetch(
-        `/api/menu-feedback?${statsQs.toString()}`,
-        { cache: "no-store" }
-      );
-      const refreshJson = await refreshRes.json().catch(() => null);
-      if (refreshRes.ok && refreshJson?.ok) {
-        const hasFullStats = Boolean(
-          refreshJson.statsAvailable && refreshJson.summary
-        );
-        setFeedbackStatsAvailable(hasFullStats);
-        setServerFeedbackSummary(
-          hasFullStats ? (refreshJson.summary as FeedbackSummaryStats) : null
-        );
-        if (remainingLocal.length === 0 && Array.isArray(refreshJson.feedback)) {
-          setFeedbackList(refreshJson.feedback as MenuFeedback[]);
-          if (refreshJson.pagination) {
-            setFeedbackPagination(
-              refreshJson.pagination as FeedbackPaginationMeta
-            );
-          }
-        } else if (refreshJson.pagination) {
-          const nextTotal =
-            typeof refreshJson.pagination.totalCount === "number"
-              ? refreshJson.pagination.totalCount
-              : null;
-          setFeedbackPagination((prev) => ({
-            ...prev,
-            totalCount: nextTotal,
-            totalPages:
-              typeof nextTotal === "number"
-                ? Math.max(1, Math.ceil(nextTotal / prev.pageSize))
-                : null,
-            hasMore:
-              typeof nextTotal === "number"
-                ? remainingLocal.length < nextTotal
-                : prev.hasMore,
-          }));
-        }
-      }
-    } catch {
-      // Keep local list if offline; mark full stats unavailable if out of sync
-      setFeedbackStatsAvailable(false);
-      setServerFeedbackSummary(null);
     }
   };
 
@@ -940,7 +888,9 @@ export function SuperAdminClient({
                 <select
                   value={feedbackPeriodFilter}
                   onChange={(e) =>
-                    applyFeedbackFilterPatch({ period: e.target.value })
+                    applyFeedbackFilterPatch({
+                      period: e.target.value as ActiveFeedbackFilters["period"],
+                    })
                   }
                   className="rounded-xl px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-navy-900 border border-navy-700/15 dark:border-white/15"
                 >

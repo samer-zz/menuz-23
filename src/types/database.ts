@@ -261,12 +261,19 @@ export interface FeedbackSummaryStats {
   sms_count?: number;
 }
 
+export interface FeedbackCursor {
+  createdAt: string;
+  id: string;
+}
+
 export interface FeedbackPaginationMeta {
   page: number;
   pageSize: number;
   totalCount: number | null;
   totalPages: number | null;
   hasMore: boolean;
+  nextCursor?: FeedbackCursor | null;
+  cutoffIso?: string | null;
 }
 
 export interface PlatformAnalyticsSummary {

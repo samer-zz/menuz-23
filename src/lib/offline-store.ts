@@ -37,13 +37,29 @@ const SENSITIVE_IMAGE_QUERY_KEYS = new Set([
   "x-amz-signature",
   "x-amz-credential",
   "x-amz-security-token",
+  "x-amz-algorithm",
+  "x-amz-date",
+  "x-amz-expires",
+  "x-amz-signedheaders",
   "goog-signature",
   "x-goog-signature",
+  "x-goog-credential",
+  "x-goog-algorithm",
   "authorization",
   "apikey",
+  "api_key",
+  "key",
   "secret",
   "password",
+  "download",
 ]);
+
+export const TRUSTED_PUBLIC_IMAGE_HOSTS = new Set([
+  "images.unsplash.com",
+  "plus.unsplash.com",
+]);
+
+const SUPABASE_PUBLIC_MEDIA_PREFIX = "/storage/v1/object/public/menus-media/";
 
 export interface OfflineMenuSnapshot {
   tenantId: string;
@@ -1147,8 +1163,103 @@ export async function submitOrQueueMenuFeedback(
   }
 }
 
-function isSafePrewarmImageUrl(rawUrl: string): {
+function hasImagePathTraversal(pathname: string): boolean {
+  return /(?:^|\/)\.\.(?:\/|$)/.test(pathname) || /%2e%2e/i.test(pathname);
+}
+
+function isPrivateOrLoopbackImageHost(hostname: string): boolean {
+  const h = (hostname || "").toLowerCase();
+  if (
+    !h ||
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "0.0.0.0" ||
+    h === "::1" ||
+    h === "[::1]" ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal")
+  ) {
+    return true;
+  }
+  if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(h)) return true;
+  if (/^169\.254\.\d+\.\d+$/.test(h)) return true;
+  const m172 = h.match(/^172\.(\d+)\.\d+\.\d+$/);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function isSameOriginPublicImagePath(pathname: string): boolean {
+  if (
+    pathname.startsWith("/api/") ||
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/dashboard") ||
+    pathname.startsWith("/login") ||
+    pathname.startsWith("/auth") ||
+    pathname.startsWith("/_next/data/")
+  ) {
+    return false;
+  }
+  return (
+    pathname.startsWith("/branding/") ||
+    pathname.startsWith("/icons/") ||
+    pathname === "/_next/image" ||
+    /\.(?:png|jpe?g|webp|avif|gif|svg|ico)$/i.test(pathname)
+  );
+}
+
+function isTrustedSupabasePublicMediaUrl(url: URL): boolean {
+  const host = (url.hostname || "").toLowerCase();
+  if (!/^[a-z0-9-]+\.supabase\.co$/.test(host)) {
+    return false;
+  }
+  if (
+    !url.pathname.startsWith(SUPABASE_PUBLIC_MEDIA_PREFIX) ||
+    url.pathname.length <= SUPABASE_PUBLIC_MEDIA_PREFIX.length
+  ) {
+    return false;
+  }
+  const lowerPath = url.pathname.toLowerCase();
+  if (lowerPath.includes("/sign/") || lowerPath.includes("/authenticated/")) {
+    return false;
+  }
+  return true;
+}
+
+function isTrustedAllowlistedExternalImageUrl(url: URL): boolean {
+  const host = (url.hostname || "").toLowerCase();
+  if (!TRUSTED_PUBLIC_IMAGE_HOSTS.has(host)) {
+    return false;
+  }
+  if (!url.pathname || url.pathname.length <= 1) {
+    return false;
+  }
+  const lowerPath = url.pathname.toLowerCase();
+  if (
+    lowerPath.startsWith("/api/") ||
+    lowerPath.includes("/private/") ||
+    lowerPath.includes("/admin/") ||
+    lowerPath.includes("/auth/")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Mirrors `classifyPublicImageTarget` in `public/sw.js` with identical allowlist rules:
+ * - Same-origin public image paths: eligible for visible `basic` caching (`allowOpaque: false`).
+ * - Supabase public `menus-media` bucket & `TRUSTED_PUBLIC_IMAGE_HOSTS` over default HTTPS:
+ *   eligible for `cors` or `opaque` caching (`allowOpaque: true`).
+ * - Arbitrary untrusted HTTPS hosts, signed URLs, private routes, or URLs with sensitive tokens:
+ *   strictly rejected (`safe: false, allowOpaque: false`).
+ */
+export function isSafePrewarmImageUrl(rawUrl: string): {
   safe: boolean;
+  allowOpaque: boolean;
   isExternalHttps: boolean;
 } {
   try {
@@ -1158,62 +1269,70 @@ function isSafePrewarmImageUrl(rawUrl: string): {
         : "https://menuz.local";
     const parsed = new URL(rawUrl, base);
     if (parsed.username || parsed.password) {
-      return { safe: false, isExternalHttps: false };
+      return { safe: false, allowOpaque: false, isExternalHttps: false };
     }
     for (const [k] of parsed.searchParams.entries()) {
       if (SENSITIVE_IMAGE_QUERY_KEYS.has(k.toLowerCase())) {
-        return { safe: false, isExternalHttps: false };
+        return { safe: false, allowOpaque: false, isExternalHttps: false };
       }
+    }
+    if (hasImagePathTraversal(parsed.pathname)) {
+      return { safe: false, allowOpaque: false, isExternalHttps: false };
     }
 
     const isSameOrigin = parsed.origin === base;
     if (isSameOrigin) {
-      if (
-        parsed.pathname.startsWith("/api/") ||
-        parsed.pathname.startsWith("/admin") ||
-        parsed.pathname.startsWith("/dashboard") ||
-        parsed.pathname.startsWith("/login")
-      ) {
-        return { safe: false, isExternalHttps: false };
+      if (!isSameOriginPublicImagePath(parsed.pathname)) {
+        return { safe: false, allowOpaque: false, isExternalHttps: false };
       }
-      return { safe: true, isExternalHttps: false };
+      return { safe: true, allowOpaque: false, isExternalHttps: false };
     }
 
-    if (parsed.protocol !== "https:") {
-      return { safe: false, isExternalHttps: false };
-    }
-    const h = parsed.hostname.toLowerCase();
     if (
-      h === "localhost" ||
-      h === "127.0.0.1" ||
-      h === "0.0.0.0" ||
-      h.endsWith(".local") ||
-      h.endsWith(".internal")
+      parsed.protocol !== "https:" ||
+      (parsed.port !== "" && parsed.port !== "443") ||
+      isPrivateOrLoopbackImageHost(parsed.hostname)
     ) {
-      return { safe: false, isExternalHttps: false };
+      return { safe: false, allowOpaque: false, isExternalHttps: false };
     }
-    if (h.endsWith(".supabase.co")) {
-      return {
-        safe: parsed.pathname.includes("/storage/v1/object/public/menus-media/"),
-        isExternalHttps: true,
-      };
-    }
+
     if (
-      parsed.pathname.toLowerCase().startsWith("/api/") ||
-      parsed.pathname.toLowerCase().includes("/private/")
+      isTrustedSupabasePublicMediaUrl(parsed) ||
+      isTrustedAllowlistedExternalImageUrl(parsed)
     ) {
-      return { safe: false, isExternalHttps: false };
+      return { safe: true, allowOpaque: true, isExternalHttps: true };
     }
-    return { safe: true, isExternalHttps: true };
+
+    return { safe: false, allowOpaque: false, isExternalHttps: false };
   } catch {
-    return { safe: false, isExternalHttps: false };
+    return { safe: false, allowOpaque: false, isExternalHttps: false };
   }
+}
+
+export function isCacheablePrewarmResponse(
+  response: Response | null | undefined,
+  allowOpaque: boolean
+): boolean {
+  if (!response || response.type === "error") return false;
+  if (response.type === "opaque") {
+    return Boolean(allowOpaque && response.status === 0);
+  }
+  if (response.type !== "basic" && response.type !== "cors") {
+    return false;
+  }
+  if (!response.ok || response.status !== 200) return false;
+  const cc = response.headers?.get?.("Cache-Control") || "";
+  if (/\b(private|no-store)\b/i.test(cc)) return false;
+  const ct = (response.headers?.get?.("Content-Type") || "").trim();
+  if (!/^image\/[a-z0-9.+-]+/i.test(ct)) return false;
+  return true;
 }
 
 /**
  * Warms a tenant-scoped Cache Storage bucket with same-origin, Supabase public media,
- * and safe external HTTPS menu images (including `opaque` responses when CORS is absent)
- * so item cards, logos, and covers render smoothly when offline.
+ * and allowlisted trusted public HTTPS menu images (including `opaque` responses ONLY
+ * for allowlisted trusted hosts when CORS is absent) so item cards, logos, and covers
+ * render smoothly when offline.
  */
 export async function prewarmTenantImageCache(
   tenantKey: string,
@@ -1250,26 +1369,19 @@ export async function prewarmTenantImageCache(
             mode: "cors",
             credentials: "omit",
           });
-          const ct = res.headers?.get?.("Content-Type") || "";
-          const cc = res.headers?.get?.("Cache-Control") || "";
-          if (
-            res.ok &&
-            res.status === 200 &&
-            !/\b(private|no-store)\b/i.test(cc) &&
-            (!ct || ct.toLowerCase().startsWith("image/"))
-          ) {
+          if (isCacheablePrewarmResponse(res, false)) {
             await cache.put(rawUrl, res.clone());
             return;
           }
         } catch {
-          // If external public HTTPS image lacks CORS headers, fall back to safe `no-cors` opaque fetch
-          if (meta.isExternalHttps) {
+          // If an allowlisted external public HTTPS image lacks CORS headers, fall back to `no-cors`
+          if (meta.allowOpaque) {
             try {
               const opaqueRes = await fetch(rawUrl, {
                 mode: "no-cors",
                 credentials: "omit",
               });
-              if (opaqueRes.type === "opaque" && opaqueRes.status === 0) {
+              if (isCacheablePrewarmResponse(opaqueRes, true)) {
                 await cache.put(rawUrl, opaqueRes.clone());
               }
             } catch {

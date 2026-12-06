@@ -9,9 +9,12 @@ import {
   verifySameOrigin,
 } from "@/lib/security";
 import {
+  countFilteredFeedbackRows,
   fetchFullDatasetFeedbackStats,
   parseFeedbackQueryParams,
+  probeHasMoreFeedbackAfterCursor,
   queryPaginatedFeedbackAndStats,
+  resolveFeedbackPeriodCutoff,
 } from "@/lib/menu-feedback-service";
 
 function sanitizePlainText(input: string): string {
@@ -328,20 +331,60 @@ export async function DELETE(request: NextRequest) {
   }
 
   const parsedFilters = parseFeedbackQueryParams(sp);
-  const statsOutcome = parsedFilters.ok
-    ? await fetchFullDatasetFeedbackStats(auth.ctx.supabase, parsedFilters.value)
-    : await fetchFullDatasetFeedbackStats(auth.ctx.supabase, {
+  const activeFilters = parsedFilters.ok
+    ? parsedFilters.value
+    : {
         tenantId: null,
         rating: null,
         channel: null,
-        period: "all",
+        period: "all" as const,
         search: null,
-      });
+        page: 1,
+        pageSize: 25,
+        cursor: null,
+        cutoffIso: null,
+      };
+
+  const unifiedCutoffIso =
+    activeFilters.period === "all"
+      ? null
+      : activeFilters.cutoffIso ??
+        resolveFeedbackPeriodCutoff(activeFilters.period);
+
+  const statsOutcome = await fetchFullDatasetFeedbackStats(
+    auth.ctx.supabase,
+    activeFilters,
+    unifiedCutoffIso
+  );
+
+  let totalCount: number | null = statsOutcome.summary
+    ? statsOutcome.summary.total_count
+    : null;
+
+  if (totalCount === null) {
+    totalCount = await countFilteredFeedbackRows(
+      auth.ctx.supabase,
+      activeFilters,
+      unifiedCutoffIso
+    );
+  }
+
+  const hasMoreAfterTail = activeFilters.cursor
+    ? await probeHasMoreFeedbackAfterCursor(
+        auth.ctx.supabase,
+        activeFilters,
+        unifiedCutoffIso,
+        activeFilters.cursor
+      )
+    : null;
 
   return NextResponse.json({
     ok: true,
     summary: statsOutcome.summary,
     statsAvailable: statsOutcome.statsAvailable,
     statsUnavailableReason: statsOutcome.statsUnavailableReason,
+    totalCount,
+    hasMore: hasMoreAfterTail,
+    cutoffIso: unifiedCutoffIso,
   });
 }

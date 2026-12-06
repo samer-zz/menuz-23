@@ -32,13 +32,32 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "x-amz-signature",
   "x-amz-credential",
   "x-amz-security-token",
+  "x-amz-algorithm",
+  "x-amz-date",
+  "x-amz-expires",
+  "x-amz-signedheaders",
   "goog-signature",
   "x-goog-signature",
+  "x-goog-credential",
+  "x-goog-algorithm",
   "authorization",
   "apikey",
+  "api_key",
+  "key",
   "secret",
   "password",
+  "download",
 ]);
+
+// Explicit Trusted Public Image Host Allowlist for cross-origin `opaque` responses.
+// `opaque` responses conceal HTTP status and headers (`Cache-Control`, `Content-Type`),
+// so arbitrary HTTPS hosts MUST NEVER be cached as `opaque`.
+const TRUSTED_PUBLIC_IMAGE_HOSTS = new Set([
+  "images.unsplash.com",
+  "plus.unsplash.com",
+]);
+
+const SUPABASE_PUBLIC_MEDIA_PREFIX = "/storage/v1/object/public/menus-media/";
 
 async function trimCache(cacheName, maxItems) {
   try {
@@ -60,6 +79,12 @@ function hasSensitiveQueryParams(url) {
     }
   }
   return false;
+}
+
+function hasPathTraversal(pathname) {
+  return (
+    /(?:^|\/)\.\.(?:\/|$)/.test(pathname) || /%2e%2e/i.test(pathname)
+  );
 }
 
 function isPrivateOrLoopbackHost(hostname) {
@@ -87,6 +112,63 @@ function isPrivateOrLoopbackHost(hostname) {
   return false;
 }
 
+function isSameOriginPublicImagePath(pathname) {
+  if (
+    pathname.startsWith("/api/") ||
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/dashboard") ||
+    pathname.startsWith("/login") ||
+    pathname.startsWith("/auth") ||
+    pathname.startsWith("/_next/data/")
+  ) {
+    return false;
+  }
+  return (
+    pathname.startsWith("/branding/") ||
+    pathname.startsWith("/icons/") ||
+    pathname === "/_next/image" ||
+    /\.(?:png|jpe?g|webp|avif|gif|svg|ico)$/i.test(pathname)
+  );
+}
+
+function isTrustedSupabasePublicMediaUrl(url) {
+  const host = (url.hostname || "").toLowerCase();
+  if (!/^[a-z0-9-]+\.supabase\.co$/.test(host)) {
+    return false;
+  }
+  if (
+    !url.pathname.startsWith(SUPABASE_PUBLIC_MEDIA_PREFIX) ||
+    url.pathname.length <= SUPABASE_PUBLIC_MEDIA_PREFIX.length
+  ) {
+    return false;
+  }
+  const lowerPath = url.pathname.toLowerCase();
+  if (lowerPath.includes("/sign/") || lowerPath.includes("/authenticated/")) {
+    return false;
+  }
+  return true;
+}
+
+function isTrustedAllowlistedExternalImageUrl(url) {
+  const host = (url.hostname || "").toLowerCase();
+  if (!TRUSTED_PUBLIC_IMAGE_HOSTS.has(host)) {
+    return false;
+  }
+  if (!url.pathname || url.pathname.length <= 1) {
+    return false;
+  }
+  const lowerPath = url.pathname.toLowerCase();
+  if (
+    lowerPath.startsWith("/api/") ||
+    lowerPath.includes("/private/") ||
+    lowerPath.includes("/admin/") ||
+    lowerPath.includes("/auth/")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function classifyPublicImageTarget(request, url, isSameOrigin) {
   if (request.method !== "GET") {
     return { eligible: false, allowOpaque: false };
@@ -97,7 +179,7 @@ function classifyPublicImageTarget(request, url, isSameOrigin) {
   if (request.headers && request.headers.get("Authorization")) {
     return { eligible: false, allowOpaque: false };
   }
-  if (hasSensitiveQueryParams(url)) {
+  if (hasSensitiveQueryParams(url) || hasPathTraversal(url.pathname)) {
     return { eligible: false, allowOpaque: false };
   }
 
@@ -106,46 +188,45 @@ function classifyPublicImageTarget(request, url, isSameOrigin) {
       url.pathname.startsWith("/api/") ||
       url.pathname.startsWith("/admin") ||
       url.pathname.startsWith("/dashboard") ||
-      url.pathname.startsWith("/login")
+      url.pathname.startsWith("/login") ||
+      url.pathname.startsWith("/auth") ||
+      url.pathname.startsWith("/_next/data/")
     ) {
       return { eligible: false, allowOpaque: false };
     }
     if (
       request.destination === "image" ||
-      url.pathname.startsWith("/branding/") ||
-      url.pathname.startsWith("/icons/")
+      isSameOriginPublicImagePath(url.pathname)
     ) {
       return { eligible: true, allowOpaque: false };
     }
     return { eligible: false, allowOpaque: false };
   }
 
-  // External cross-origin target: must be public HTTPS only
-  if (url.protocol !== "https:" || isPrivateOrLoopbackHost(url.hostname)) {
+  // External cross-origin target: must be public HTTPS on default port only
+  if (
+    url.protocol !== "https:" ||
+    (url.port !== "" && url.port !== "443") ||
+    isPrivateOrLoopbackHost(url.hostname)
+  ) {
     return { eligible: false, allowOpaque: false };
   }
 
-  // Explicitly block non-public Supabase endpoints (signed/authenticated storage, REST, auth, functions)
-  if (url.hostname.endsWith(".supabase.co")) {
+  const isImageRequest = request.destination === "image";
+
+  // Allowlist 1: Public Supabase Storage `menus-media` bucket ONLY (never signed/private/REST/auth)
+  if (isTrustedSupabasePublicMediaUrl(url)) {
     if (
-      url.pathname.includes("/storage/v1/object/public/menus-media/")
+      isImageRequest ||
+      /\.(?:png|jpe?g|webp|avif|gif|svg)$/i.test(url.pathname)
     ) {
       return { eligible: true, allowOpaque: true };
     }
     return { eligible: false, allowOpaque: false };
   }
 
-  const lowerPath = url.pathname.toLowerCase();
-  if (
-    lowerPath.startsWith("/api/") ||
-    lowerPath.includes("/private/") ||
-    lowerPath.includes("/admin/") ||
-    lowerPath.includes("/auth/")
-  ) {
-    return { eligible: false, allowOpaque: false };
-  }
-
-  if (request.destination === "image") {
+  // Allowlist 2: Trusted Public Image Host Allowlist ONLY (never arbitrary HTTPS domains)
+  if (isImageRequest && isTrustedAllowlistedExternalImageUrl(url)) {
     return { eligible: true, allowOpaque: true };
   }
 
@@ -157,9 +238,15 @@ function isCacheableImageResponse(response, allowOpaque) {
     return false;
   }
 
-  // Safe public cross-origin `no-cors` <img> requests resolve as `opaque` (status === 0, ok === false)
+  // Cross-origin `no-cors` <img> requests return `opaque` responses where HTTP status (`0`)
+  // and headers (`Cache-Control`, `Content-Type`) are hidden by the Fetch specification.
+  // Never claim header visibility on `opaque`; allow caching ONLY for allowlisted public hosts.
   if (response.type === "opaque") {
     return Boolean(allowOpaque && response.status === 0);
+  }
+
+  if (response.type !== "basic" && response.type !== "cors") {
+    return false;
   }
 
   if (!response.ok || response.status !== 200) {
@@ -172,9 +259,11 @@ function isCacheableImageResponse(response, allowOpaque) {
     return false;
   }
 
-  const contentType =
-    (response.headers && response.headers.get("Content-Type")) || "";
-  if (contentType && !contentType.toLowerCase().startsWith("image/")) {
+  const contentType = (
+    (response.headers && response.headers.get("Content-Type")) ||
+    ""
+  ).trim();
+  if (!/^image\/[a-z0-9.+-]+/i.test(contentType)) {
     return false;
   }
 
