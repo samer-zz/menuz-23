@@ -131,6 +131,12 @@ function isSameOriginPublicImagePath(pathname) {
   );
 }
 
+function hasNonImageDocumentExtension(pathname) {
+  return /\.(?:html?|xhtml|js|mjs|cjs|css|json|xml|txt|csv|pdf|zip|tar|gz|wasm|map|php|asp|aspx|jsp)$/i.test(
+    pathname || ""
+  );
+}
+
 function isTrustedSupabasePublicMediaUrl(url) {
   const host = (url.hostname || "").toLowerCase();
   if (!/^[a-z0-9-]+\.supabase\.co$/.test(host)) {
@@ -143,7 +149,11 @@ function isTrustedSupabasePublicMediaUrl(url) {
     return false;
   }
   const lowerPath = url.pathname.toLowerCase();
-  if (lowerPath.includes("/sign/") || lowerPath.includes("/authenticated/")) {
+  if (
+    lowerPath.includes("/sign/") ||
+    lowerPath.includes("/authenticated/") ||
+    hasNonImageDocumentExtension(lowerPath)
+  ) {
     return false;
   }
   return true;
@@ -162,7 +172,8 @@ function isTrustedAllowlistedExternalImageUrl(url) {
     lowerPath.startsWith("/api/") ||
     lowerPath.includes("/private/") ||
     lowerPath.includes("/admin/") ||
-    lowerPath.includes("/auth/")
+    lowerPath.includes("/auth/") ||
+    hasNonImageDocumentExtension(lowerPath)
   ) {
     return false;
   }

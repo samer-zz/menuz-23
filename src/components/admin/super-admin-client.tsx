@@ -162,6 +162,9 @@ export function SuperAdminClient({
     null
   );
   const feedbackReqSeqRef = useRef(0);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const feedbackPaginationRef = useRef<FeedbackPaginationMeta>(feedbackPagination);
+  feedbackPaginationRef.current = feedbackPagination;
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [mustChange, setMustChange] = useState(profile.must_change_password);
@@ -629,6 +632,10 @@ export function SuperAdminClient({
   };
 
   const deleteFeedbackItem = async (id: string) => {
+    if (deletingIdsRef.current.has(id)) return;
+    deletingIdsRef.current.add(id);
+
+    const filterEpoch = feedbackReqSeqRef.current;
     const currentFilters: ActiveFeedbackFilters = {
       tenantId: feedbackTenantFilter,
       rating: feedbackRatingFilter,
@@ -637,43 +644,57 @@ export function SuperAdminClient({
       search: feedbackSearchInput,
     };
 
-    const remainingPreview = feedbackList.filter((f) => f.id !== id);
-    const remainingTailCursor = deriveFeedbackTailCursor(remainingPreview);
+    try {
+      const remainingPreview = feedbackList.filter((f) => f.id !== id);
+      const remainingTailCursor = deriveFeedbackTailCursor(remainingPreview);
 
-    const delParams = buildClientFeedbackSearchParams(currentFilters, {
-      deleteId: id,
-      cursor: remainingTailCursor,
-      cutoffIso: feedbackPagination.cutoffIso ?? null,
-    });
-
-    const res = await fetch(`/api/menu-feedback?${delParams.toString()}`, {
-      method: "DELETE",
-    });
-    const delJson = await res.json().catch(() => null);
-    if (!res.ok || !delJson?.ok) {
-      toast(delJson?.error || "تعذر حذف التقييم", "error");
-      return;
-    }
-
-    const reconciled = applyDeletedFeedbackState({
-      prevList: feedbackList,
-      deletedId: id,
-      prevPagination: feedbackPagination,
-      deleteResponse: delJson,
-    });
-
-    setFeedbackList(reconciled.feedbackList);
-    setFeedbackStatsAvailable(reconciled.statsAvailable);
-    setServerFeedbackSummary(reconciled.summary);
-    setFeedbackPagination(reconciled.pagination);
-    toast("تم حذف التقييم", "info");
-
-    if (reconciled.shouldReloadFirstPage) {
-      void fetchFeedbackFromServer({
-        page: 1,
-        append: false,
-        filters: currentFilters,
+      const delParams = buildClientFeedbackSearchParams(currentFilters, {
+        deleteId: id,
+        cursor: remainingTailCursor,
+        cutoffIso: feedbackPaginationRef.current.cutoffIso ?? null,
       });
+
+      const res = await fetch(`/api/menu-feedback?${delParams.toString()}`, {
+        method: "DELETE",
+      });
+      const delJson = await res.json().catch(() => null);
+      if (!res.ok || !delJson?.ok) {
+        toast(delJson?.error || "تعذر حذف التقييم", "error");
+        return;
+      }
+
+      // If the user switched filters while DELETE was in flight, never overwrite the newer view
+      if (filterEpoch !== feedbackReqSeqRef.current) {
+        toast("تم حذف التقييم", "info");
+        return;
+      }
+
+      let reloadFirstPage = false;
+      setFeedbackList((latestList) => {
+        const reconciled = applyDeletedFeedbackState({
+          prevList: latestList,
+          deletedId: id,
+          prevPagination: feedbackPaginationRef.current,
+          deleteResponse: delJson,
+        });
+        feedbackPaginationRef.current = reconciled.pagination;
+        setFeedbackStatsAvailable(reconciled.statsAvailable);
+        setServerFeedbackSummary(reconciled.summary);
+        setFeedbackPagination(reconciled.pagination);
+        reloadFirstPage = reconciled.shouldReloadFirstPage;
+        return reconciled.feedbackList;
+      });
+      toast("تم حذف التقييم", "info");
+
+      if (reloadFirstPage) {
+        void fetchFeedbackFromServer({
+          page: 1,
+          append: false,
+          filters: currentFilters,
+        });
+      }
+    } finally {
+      deletingIdsRef.current.delete(id);
     }
   };
 

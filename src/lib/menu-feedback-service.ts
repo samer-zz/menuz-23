@@ -11,7 +11,7 @@ export const DEFAULT_FEEDBACK_PAGE_SIZE = 25;
 export const MAX_FEEDBACK_PAGE_SIZE = 100;
 
 const ISO_TIMESTAMPTZ_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
 
 export function sanitizeFeedbackSearchQuery(
   raw: string | null | undefined
@@ -216,12 +216,14 @@ export async function fetchFullDatasetFeedbackStats(
   summary: FeedbackSummaryStats | null;
   statsAvailable: boolean;
   statsUnavailableReason: string | null;
+  usedLegacyFallback?: boolean;
 }> {
   if (typeof supabase.rpc !== "function") {
     return {
       summary: null,
       statsAvailable: false,
       statsUnavailableReason: "stats_rpc_unavailable",
+      usedLegacyFallback: false,
     };
   }
 
@@ -231,6 +233,7 @@ export async function fetchFullDatasetFeedbackStats(
       : resolveFeedbackPeriodCutoff(filters.period);
 
   try {
+    let usedLegacyFallback = false;
     let rpcRes = await supabase.rpc("get_menu_feedback_stats", {
       p_tenant_id: filters.tenantId,
       p_rating: filters.rating,
@@ -242,6 +245,7 @@ export async function fetchFullDatasetFeedbackStats(
 
     // Backward compatibility if a 5-arg signature without p_since is encountered
     if (rpcRes.error?.code === "PGRST202") {
+      usedLegacyFallback = true;
       rpcRes = await supabase.rpc("get_menu_feedback_stats", {
         p_tenant_id: filters.tenantId,
         p_rating: filters.rating,
@@ -260,6 +264,7 @@ export async function fetchFullDatasetFeedbackStats(
           code === "PGRST202" || code === "42883"
             ? "migration_009_required"
             : "stats_rpc_failed",
+        usedLegacyFallback,
       };
     }
 
@@ -271,6 +276,7 @@ export async function fetchFullDatasetFeedbackStats(
         summary: null,
         statsAvailable: false,
         statsUnavailableReason: "stats_rpc_invalid_payload",
+        usedLegacyFallback,
       };
     }
 
@@ -278,12 +284,14 @@ export async function fetchFullDatasetFeedbackStats(
       summary: normalized,
       statsAvailable: true,
       statsUnavailableReason: null,
+      usedLegacyFallback,
     };
   } catch {
     return {
       summary: null,
       statsAvailable: false,
       statsUnavailableReason: "stats_rpc_failed",
+      usedLegacyFallback: false,
     };
   }
 }
@@ -472,7 +480,7 @@ export async function queryPaginatedFeedbackAndStats(
     hasMore = rawRows.length > filters.pageSize;
     rows = hasMore ? rawRows.slice(0, filters.pageSize) : rawRows;
 
-    if (statsOutcome.summary) {
+    if (statsOutcome.summary && !statsOutcome.usedLegacyFallback) {
       exactCount = statsOutcome.summary.total_count;
     } else {
       exactCount = await countFilteredFeedbackRows(
@@ -480,6 +488,9 @@ export async function queryPaginatedFeedbackAndStats(
         filters,
         unifiedCutoffIso
       );
+      if (exactCount === null && statsOutcome.summary) {
+        exactCount = statsOutcome.summary.total_count;
+      }
     }
   } else {
     rows = rawRows;
@@ -496,6 +507,22 @@ export async function queryPaginatedFeedbackAndStats(
         : rows.length === filters.pageSize;
   }
 
+  let resolvedSummary = statsOutcome.summary;
+  let resolvedStatsAvailable = statsOutcome.statsAvailable;
+  let resolvedReason = statsOutcome.statsUnavailableReason;
+
+  // Never expose misleading or mismatched KPI totals if a legacy 5-arg RPC
+  // drifted across a time-cutoff boundary relative to the unified `cutoffIso`.
+  if (
+    resolvedSummary &&
+    typeof exactCount === "number" &&
+    resolvedSummary.total_count !== exactCount
+  ) {
+    resolvedSummary = null;
+    resolvedStatsAvailable = false;
+    resolvedReason = "stats_cutoff_mismatch";
+  }
+
   const totalPages =
     typeof exactCount === "number"
       ? Math.max(1, Math.ceil(exactCount / filters.pageSize))
@@ -510,9 +537,9 @@ export async function queryPaginatedFeedbackAndStats(
   return {
     ok: true,
     feedback: rows,
-    summary: statsOutcome.summary,
-    statsAvailable: statsOutcome.statsAvailable,
-    statsUnavailableReason: statsOutcome.statsUnavailableReason,
+    summary: resolvedSummary,
+    statsAvailable: resolvedStatsAvailable,
+    statsUnavailableReason: resolvedReason,
     pagination: {
       page: filters.page,
       pageSize: filters.pageSize,

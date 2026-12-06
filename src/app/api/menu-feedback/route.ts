@@ -357,9 +357,14 @@ export async function DELETE(request: NextRequest) {
     unifiedCutoffIso
   );
 
-  let totalCount: number | null = statsOutcome.summary
-    ? statsOutcome.summary.total_count
-    : null;
+  let resolvedSummary = statsOutcome.summary;
+  let resolvedStatsAvailable = statsOutcome.statsAvailable;
+  let resolvedReason = statsOutcome.statsUnavailableReason;
+
+  let totalCount: number | null =
+    resolvedSummary && !statsOutcome.usedLegacyFallback
+      ? resolvedSummary.total_count
+      : null;
 
   if (totalCount === null) {
     totalCount = await countFilteredFeedbackRows(
@@ -367,6 +372,19 @@ export async function DELETE(request: NextRequest) {
       activeFilters,
       unifiedCutoffIso
     );
+    if (totalCount === null && resolvedSummary) {
+      totalCount = resolvedSummary.total_count;
+    }
+  }
+
+  if (
+    resolvedSummary &&
+    typeof totalCount === "number" &&
+    resolvedSummary.total_count !== totalCount
+  ) {
+    resolvedSummary = null;
+    resolvedStatsAvailable = false;
+    resolvedReason = "stats_cutoff_mismatch";
   }
 
   const hasMoreAfterTail = activeFilters.cursor
@@ -380,9 +398,9 @@ export async function DELETE(request: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    summary: statsOutcome.summary,
-    statsAvailable: statsOutcome.statsAvailable,
-    statsUnavailableReason: statsOutcome.statsUnavailableReason,
+    summary: resolvedSummary,
+    statsAvailable: resolvedStatsAvailable,
+    statsUnavailableReason: resolvedReason,
     totalCount,
     hasMore: hasMoreAfterTail,
     cutoffIso: unifiedCutoffIso,

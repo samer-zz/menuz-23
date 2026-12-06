@@ -658,7 +658,10 @@ begin
   v_lock_key := ('x' || substr(md5('menuz_demo_seed:' || p_tenant_id::text), 1, 16))::bit(64)::bigint;
   perform pg_advisory_xact_lock(v_lock_key);
 
-  if not exists (select 1 from public.tenants where id = p_tenant_id) then
+  -- Lock the parent tenant row as well to serialize against concurrent tenant deletion
+  -- and enforce row-version visibility across stricter transaction isolation levels.
+  perform 1 from public.tenants where id = p_tenant_id for update;
+  if not found then
     return jsonb_build_object(
       'ok', false,
       'status', 'failed',
@@ -952,6 +955,12 @@ begin
         now() + interval '30 days'
       );
     end if;
+
+    -- Touch parent tenant row inside the same atomic subtransaction so stricter
+    -- isolation callers (REPEATABLE READ / SERIALIZABLE) also observe the state transition.
+    update public.tenants
+    set updated_at = now()
+    where id = p_tenant_id;
   exception
     when others then
       -- All persistent changes inside the BEGIN block are automatically rolled back by PostgreSQL.

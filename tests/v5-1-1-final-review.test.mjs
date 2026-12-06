@@ -953,6 +953,11 @@ test("Cross-Instance Atomic Demo Seed (Native Multi-Session PostgreSQL 17): advi
         whenClause: "NEW.sort_order = 2",
         expectedStep: "wallets",
       },
+      {
+        table: "notifications",
+        whenClause: "true",
+        expectedStep: "notifications",
+      },
     ]) {
       await observer.query(`
         CREATE OR REPLACE FUNCTION public.tmp_fault_trigger_fn()
@@ -1054,6 +1059,73 @@ test("Cross-Instance Atomic Demo Seed (Native Multi-Session PostgreSQL 17): advi
       [partialTenant]
     );
     assert.deepEqual(partialCheck.rows[0], { cats: 0, wallets: 1 });
+
+    // Verify partial pre-existing data in each of the remaining 4 tables also prevents seeding
+    for (const partialCase of [
+      {
+        slug: "partial-cat-only",
+        setupSql: `INSERT INTO public.categories (tenant_id, name, sort_order) VALUES ($1, 'قسم عميل قائم', 1)`,
+      },
+      {
+        slug: "partial-offer-only",
+        setupSql: `INSERT INTO public.offers (tenant_id, title, badge_text, is_active) VALUES ($1, 'عرض قائم', 'عرض', true)`,
+      },
+      {
+        slug: "partial-notif-only",
+        setupSql: `INSERT INTO public.notifications (tenant_id, title, body) VALUES ($1, 'تنبيه قائم', 'محتوى التنبيه')`,
+      },
+    ]) {
+      const pTid = (
+        await observer.query(
+          `INSERT INTO public.tenants (slug, name_ar, is_active) VALUES ($1, 'جهة قائمة', true) RETURNING id`,
+          [partialCase.slug]
+        )
+      ).rows[0].id;
+      await observer.query(partialCase.setupSql, [pTid]);
+      const pRes = await seedRichShowcaseMenuIfEmpty(supabaseInstance2, pTid, {
+        isPlatformDemo: true,
+      });
+      assert.equal(pRes.status, "skipped_existing");
+      assert.equal(pRes.seeded, false);
+      assert.equal(pRes.skippedExisting, true);
+    }
+
+    // Scenario D: `p_is_platform_demo = false` (real client tenant template seeding)
+    // Seeds ONLY categories (3) & menu_items (6) — NEVER injects demo offers, demo wallet numbers, or demo notifications!
+    const templateClientTenant = (
+      await observer.query(
+        `INSERT INTO public.tenants (slug, name_ar, is_active, is_demo)
+         VALUES ('real-client-template', 'مطعم عميل فعلي بقالب أولي', true, false)
+         RETURNING id`
+      )
+    ).rows[0].id;
+
+    const templateRes = await seedRichShowcaseMenuIfEmpty(
+      supabaseInstance2,
+      templateClientTenant,
+      { isPlatformDemo: false }
+    );
+    assert.equal(templateRes.ok, true);
+    assert.equal(templateRes.status, "seeded");
+    assert.equal(templateRes.seeded, true);
+    assert.equal(templateRes.skippedExisting, false);
+
+    const templateCounts = await observer.query(
+      `SELECT
+         (SELECT count(*)::int FROM public.categories WHERE tenant_id = $1) AS cats,
+         (SELECT count(*)::int FROM public.menu_items WHERE tenant_id = $1) AS items,
+         (SELECT count(*)::int FROM public.offers WHERE tenant_id = $1) AS offers,
+         (SELECT count(*)::int FROM public.wallets WHERE tenant_id = $1) AS wallets,
+         (SELECT count(*)::int FROM public.notifications WHERE tenant_id = $1) AS notifs`,
+      [templateClientTenant]
+    );
+    assert.deepEqual(templateCounts.rows[0], {
+      cats: 3,
+      items: 6,
+      offers: 0,
+      wallets: 0,
+      notifs: 0,
+    });
   } finally {
     await Promise.allSettled([session1.end(), session2.end(), observer.end()]);
     await pgServer.shutdown();
@@ -2328,11 +2400,26 @@ test("Trusted Opaque Image Cache Allowlist & SW/Prewarm Parity: allows trusted o
     );
     assert.equal(await caches.match(untrustedOpaqueUrl), undefined);
 
-    // Prewarm also refuses untrusted HTTPS host while caching trusted host
+    // Prewarm given a mix of untrusted + private visible + trusted URLs refuses bad ones without breaking trusted images!
+    const mixedTrustedUrl =
+      "https://images.unsplash.com/photo-1546173159-315724a31696?auto=format&fit=crop&w=900&q=80";
+    const privatePrewarmUrl = `https://fmdfueuezjhnwwchoock.supabase.co/storage/v1/object/public/menus-media/${TENANT_UUID}/private-visible.webp`;
     await offlineStore.prewarmTenantImageCache(TENANT_UUID, [
       untrustedOpaqueUrl,
+      privatePrewarmUrl,
+      mixedTrustedUrl,
     ]);
     assert.equal(await caches.match(untrustedOpaqueUrl), undefined);
+    assert.equal(
+      await caches.match(privatePrewarmUrl),
+      undefined,
+      "Prewarm must never bypass visible Cache-Control: private via no-cors"
+    );
+    assert.notEqual(
+      await caches.match(mixedTrustedUrl),
+      undefined,
+      "Rejecting an untrusted image must never break prewarming valid menu images"
+    );
 
     // Supabase signed URL -> blocked
     const signedSwRes = await sw.dispatchFetch({

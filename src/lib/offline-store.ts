@@ -1211,6 +1211,12 @@ function isSameOriginPublicImagePath(pathname: string): boolean {
   );
 }
 
+function hasNonImageDocumentExtension(pathname: string): boolean {
+  return /\.(?:html?|xhtml|js|mjs|cjs|css|json|xml|txt|csv|pdf|zip|tar|gz|wasm|map|php|asp|aspx|jsp)$/i.test(
+    pathname || ""
+  );
+}
+
 function isTrustedSupabasePublicMediaUrl(url: URL): boolean {
   const host = (url.hostname || "").toLowerCase();
   if (!/^[a-z0-9-]+\.supabase\.co$/.test(host)) {
@@ -1223,10 +1229,14 @@ function isTrustedSupabasePublicMediaUrl(url: URL): boolean {
     return false;
   }
   const lowerPath = url.pathname.toLowerCase();
-  if (lowerPath.includes("/sign/") || lowerPath.includes("/authenticated/")) {
+  if (
+    lowerPath.includes("/sign/") ||
+    lowerPath.includes("/authenticated/") ||
+    hasNonImageDocumentExtension(lowerPath)
+  ) {
     return false;
   }
-  return true;
+  return /\.(?:png|jpe?g|webp|avif|gif|svg)$/i.test(lowerPath);
 }
 
 function isTrustedAllowlistedExternalImageUrl(url: URL): boolean {
@@ -1242,7 +1252,8 @@ function isTrustedAllowlistedExternalImageUrl(url: URL): boolean {
     lowerPath.startsWith("/api/") ||
     lowerPath.includes("/private/") ||
     lowerPath.includes("/admin/") ||
-    lowerPath.includes("/auth/")
+    lowerPath.includes("/auth/") ||
+    hasNonImageDocumentExtension(lowerPath)
   ) {
     return false;
   }
@@ -1364,29 +1375,36 @@ export async function prewarmTenantImageCache(
         const existing = await cache.match(rawUrl);
         if (existing) return;
 
+        let shouldFallbackToNoCors = false;
         try {
           const res = await fetch(rawUrl, {
             mode: "cors",
             credentials: "omit",
           });
-          if (isCacheablePrewarmResponse(res, false)) {
+          if (isCacheablePrewarmResponse(res, meta.allowOpaque)) {
             await cache.put(rawUrl, res.clone());
             return;
           }
+          // Never bypass a visible response that failed status, MIME, or Cache-Control checks
+          if (!res || res.type === "error") {
+            shouldFallbackToNoCors = true;
+          }
         } catch {
           // If an allowlisted external public HTTPS image lacks CORS headers, fall back to `no-cors`
-          if (meta.allowOpaque) {
-            try {
-              const opaqueRes = await fetch(rawUrl, {
-                mode: "no-cors",
-                credentials: "omit",
-              });
-              if (isCacheablePrewarmResponse(opaqueRes, true)) {
-                await cache.put(rawUrl, opaqueRes.clone());
-              }
-            } catch {
-              // Ignore unreachable image silently
+          shouldFallbackToNoCors = true;
+        }
+
+        if (shouldFallbackToNoCors && meta.allowOpaque) {
+          try {
+            const opaqueRes = await fetch(rawUrl, {
+              mode: "no-cors",
+              credentials: "omit",
+            });
+            if (isCacheablePrewarmResponse(opaqueRes, true)) {
+              await cache.put(rawUrl, opaqueRes.clone());
             }
+          } catch {
+            // Ignore unreachable image silently
           }
         }
       })
