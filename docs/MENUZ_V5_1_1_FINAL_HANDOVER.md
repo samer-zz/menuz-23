@@ -203,86 +203,121 @@
 
 ---
 
-## 11. متطلبات وخطوات تطبيق `Migration 009` مستقبلاً (بعد الموافقة)
+## 11. توثيق تطبيق `Migration 009` على قاعدة بيانات الإنتاج
 
-> **تنبيه**: لم يتم تطبيق `supabase/migrations/009_menuz_v5_1_1_fixes.sql` على قاعدة بيانات الإنتاج التزاماً بالقيود الصارمة.
+> **حالة التنفيذ**: تم التطبيق بنجاح ذرياً لمرة واحدة على مشروع الإنتاج `fmdfueuezjhnwwchoock` بتاريخ `2026-12-06T01:46:28Z` (رقم الهجرة الرسمي في `supabase_migrations.schema_migrations`: **`20261206014628` — `menuz_v5_1_1_fixes`**).
 
-### أ. الاعتماديات والمخاطر
-- **الاعتمادية المسبقة**: وجود الهجرات `001` حتى `008` مطبقة (متحقق فعلياً في الإنتاج؛ آخر هجرة مطبقة هي `menuz_v5_1_features`).
-- **مستوى المخاطرة**: منخفض — الهجرة إضافية بالكامل ولا تحذف بيانات أو أعمدة، وتتضمن فحص `pg_depend` قبل استبدال تواقيع الدوال.
-- **ملاحظة حول التراجع (Rollback)**: نظراً لأن الهجرة تضيف عموداً وفهارس وتستبدل توقيعي `submit_menu_feedback` (من 6 إلى 7 معاملات مع قيمة افتراضية `NULL`) و`reorder_tenant_entities` (من 3 إلى 4 معاملات مع قيمة افتراضية `NULL`)، فهي **متوافقة خلفياً مع الكود الأقدم** (لأن المعاملات الجديدة تحمل `DEFAULT NULL`)، لكنها ليست "قابلة للتراجع التلقائي الذاتي" بعد التزامها دون تنفيذ نص SQL عكسي يدوي إذا رُغب في إزالة الدوال الجديدة.
-
-### ب. فحص ما قبل التطبيق (Pre-Check — قراءة فقط)
-```sql
-SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version;
-SELECT proname, oidvectortypes(proargtypes) AS args
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = 'public'
-  AND proname IN (
-    'submit_menu_feedback',
-    'get_menu_feedback_stats',
-    'get_platform_analytics_summary',
-    'reorder_tenant_entities',
-    'seed_rich_showcase_menu_if_empty'
-  );
-```
-
-### ج. خطوة التطبيق عند الإطلاق المعتمد
-- تطبيق محتوى الملف `supabase/migrations/009_menuz_v5_1_1_fixes.sql` كمعاملة واحدة عبر Supabase SQL Editor أو `supabase db push` / أداة الهجرة المعتمدة **مباشرةً قبل دمج PR #7** (أو بالتزامن معه؛ علماً أن الهجرة متوافقة خلفياً مع نسخة الإنتاج الحالية بفضل `DEFAULT NULL`).
-
-### د. التحقق بعد التطبيق (Post-Migration Check)
-```sql
--- التأكد من تسجيل الدوال الخمس بالتواقيع الصحيحة ووجود الفهرس الجديد
-SELECT proname, oidvectortypes(proargtypes) AS args
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = 'public'
-  AND proname IN (
-    'submit_menu_feedback',
-    'get_menu_feedback_stats',
-    'get_platform_analytics_summary',
-    'reorder_tenant_entities',
-    'seed_rich_showcase_menu_if_empty'
-  );
-
-SELECT indexname FROM pg_indexes
-WHERE schemaname = 'public' AND tablename = 'menu_feedback';
-```
+### أ. الاعتماديات ومستوى الأمان
+- **الاعتمادية المسبقة**: وجود الهجرات `001` حتى `008` مطبقة (آخر هجرة سابقة: `20261205031549` — `menuz_v5_1_features`).
+- **مستوى المخاطرة**: منخفض — الهجرة إضافية بالكامل ولا تحذف بيانات أو أعمدة، وتحققت من عدم وجود كائنات معتمدة في `pg_depend` (`[]`) قبل استبدال تواقيع الدوال.
+- **التوافق الخلفي وخطة التراجع**: المعاملات الجديدة في `submit_menu_feedback` (7 معاملات) و`reorder_tenant_entities` (4 معاملات) و`get_menu_feedback_stats` (6 معاملات) تحمل `DEFAULT NULL`، ما يجعلها متوافقة خلفياً مع النشر المستقر السابق (`dpl_FD3wfGxsNZ15F5E1jJR7WCpTqgjJ`) عند الحاجة إلى تفعيل **Vercel Instant Rollback** دون المساس بقاعدة البيانات.
 
 ---
 
-## 12. خطوات النشر بعد الموافقة (دون تنفيذها الآن)
+## 12. خطة الاستجابة عند الطوارئ (Incident Response Plan)
 
-1. مراجعة واعتماد **PR #7** بصرياً وفنياً عبر رابط الـ Preview (`https://menuz-23-git-arena-e29ff9eb-menuz-23-samer-z.vercel.app`).
-2. أخذ نسخة احتياطية/لقطة اعتيادية لقاعدة بيانات Supabase (أو التحقق من نقطة الاستعادة اليومية).
-3. تطبيق ملف الهجرة `supabase/migrations/009_menuz_v5_1_1_fixes.sql` على مشروع Supabase Production وتنفيذ استعلام التحقق أعلاه.
-4. دمج **PR #7** إلى الفرع `main` لتشغيل نشر الإنتاج التلقائي على Vercel.
-5. مراقبة اكتمال بناء الإنتاج في Vercel حتى الوصول إلى `READY`.
-
----
-
-## 13. خطوات التحقق بعد النشر وخطة الاستجابة عند الطوارئ
-
-### أ. قائمة فحص ما بعد النشر (Smoke Checklist)
-1. فتح الصفحة الرئيسية `/` والتأكد من عمل المعاينة التفاعلية الحية وسرعة الاستجابة.
-2. فتح `/m/demo` من الهاتف المحمول، تجربة اختيار حجم/نكهة/إضافة، إضافة للسلة، عرض الفاتورة ومشاركتها، وظهور نافذة التقييم.
-3. قطع الاتصال بالشبكة مؤقتاً على الهاتف بعد زيارة `/m/demo` والتأكد من استمرار ظهور الأصناف والصور المسموح بها وعمل السلة دون أخطاء.
-4. الدخول بحساب السوبر أدمن إلى `/admin`، فتح تبويب التقييمات، تجربة الفلاتر (`24h`, `7d`, قناة المشاركة)، والتأكد من تطابق الأرقام الإحصائية وعمل زر "تحميل المزيد".
-
-### ب. خطة الاستجابة عند ظهور مشكلة (Incident Response Plan)
-- **في حال ظهور مشكلة في واجهة التطبيق أو مسارات Next.js**: استخدام ميزة **Instant Rollback** في لوحة Vercel لإعادة توجيه الإنتاج فوراً إلى النشر السابق المستقر (`dpl_FD3wfGxsNZ15F5E1jJR7WCpTqgjJ`) خلال ثوانٍ؛ وبما أن دوال الهجرة `009` تحمل معاملات افتراضية (`DEFAULT NULL`) ولم تحذف أي أعمدة، فإن النشر السابق يعمل معها بأمان تام دون انقطاع.
+- **في حال ظهور مشكلة في واجهة التطبيق أو مسارات Next.js**: استخدام ميزة **Instant Rollback** في لوحة Vercel لإعادة توجيه الإنتاج فوراً إلى النشر المستقر السابق المحتفظ به (`dpl_FD3wfGxsNZ15F5E1jJR7WCpTqgjJ` — `https://menuz-23-9qewdtkn9-samer-z.vercel.app`) خلال ثوانٍ دون أي تعارض مع دوال قاعدة البيانات.
 - **في حال ظهور سلوك غير متوقع في كاش Service Worker لدى متصفح قديم**: زيادة ثابت `CACHE_VERSION` في `public/sw.js` ودفع إصلاح سريع لتنظيف الكاش القديم تلقائياً عند التفعيل.
+- **قاعدة البيانات**: يُمنع تنفيذ أي SQL عكسي آلياً على الإنتاج؛ أي تعديل لاحق يتم حصراً عبر هجرة إضافية جديدة مراجَعة ومعتمدة.
 
 ---
 
-## 14. القيود والاختبارات التي تعذّر تنفيذها من داخل بيئة العزل
+## 13. Production Release & Go-Live Report (تقرير الإطلاق الرسمي للإنتاج — MENUZ v5.1.1)
 
-1. **التصفح البصري المباشر لرابط `*.vercel.app` عبر متصفح خارجي من داخل الحاوية (`BLOCKED`)**: بسبب قيد جدار الحماية للشبكة الصادرة في بيئة الوكيل وعدم وجود متصفح Chromium مثبت محلياً. تم تعويض الشق الخادمي والمنطقي عبر التحقق من جاهزية البناء في Vercel API وتشغيل خادم `next start` محلياً واختبار استجاباته وترويساته وشيفرة Service Worker فعلياً.
-2. **اختبار الهجرة `009` على Supabase Production (`NOT RUN` — محظور عمداً بموجب القيود الإلزامية)**: تم تنفيذها واختبارها بالكامل على محركي PostgreSQL 17 مستقل وPGlite معزولين.
+### 13.1 بيانات الإصدار (Release Metadata)
+| البند | القيمة الموثّقة |
+|---|---|
+| **الإصدار الرسمي** | **MENUZ v5.1.1 (`PRODUCTION RELEASE COMPLETED`)** |
+| **المستودع** | `https://github.com/samer-zz/menuz-23` |
+| **فرع التطوير (المصدر)** | `arena/e29ff9eb-menuz-23` |
+| **الفرع المستهدف للإنتاج** | `main` |
+| **رقم ورابط Pull Request** | **PR #7** — `https://github.com/samer-zz/menuz-23/pull/7` (`MERGED` — `2026-12-06T01:48:55Z`) |
+| **Approved PR Head Commit SHA** | `bf0506432aa2f284380fb3d2853d9fa2409fd8fc` |
+| **Production Merge Commit SHA (`main`)** | `cb2b015a41fdce820496865f103e7d81b514b3fb` |
+| **Vercel Production Project** | `menuz-23` (`prj_rcabYKZfrwQuxQ46DqGJhgqNgXRw` — فريق `SAMER-Z` / `team_S2UALG5BTnU8j4QwtCoqUtf8`) |
+| **Vercel Production Deployment ID** | `dpl_DjyWFs12XQeWfBe6N8WHwBQzdjvL` (`READY` / `PROMOTED` — زمن الجاهزية `56.1s`) |
+| **Production URL الرسمي** | `https://menuz-23.vercel.app` (`aliasAssigned: true`, `verified: true`) |
+| **Previous Stable Rollback Deployment** | `dpl_FD3wfGxsNZ15F5E1jJR7WCpTqgjJ` (`https://menuz-23-9qewdtkn9-samer-z.vercel.app`, Commit `e440f850f3b7333638fa4076d8ef5a3f9b35a721`, `isRollbackCandidate: true`) |
 
 ---
 
-## 15. النقاط المتبقية التي تتطلب قراراً وموافقة بشرية
+### 13.2 قاعدة البيانات والنسخ الاحتياطي والهجرة (Database Migration & Integrity)
+- **المشروع المستهدف**: Supabase Production `fmdfueuezjhnwwchoock` (`eu-west-1`، PostgreSQL `17.12.0.000`، جميع الخدمات السبع `ACTIVE_HEALTHY`).
+- **مرجع النسخة الاحتياطية ونقطة التحقق قبل الهجرة (`Pre-Migration Baseline`)**:
+  - الطابع الزمني المرجعي (UTC): `2026-12-06T01:44:07.377932Z`
+  - موقع سجل المعاملات في PostgreSQL (`WAL LSN`): `2/59000BE0` (وبعد الهجرة: `2/5B0001A8`)
+  - التحقق من عدم وجود كائنات معتمدة في `pg_depend` على الدوال المستبدلة: `[]` (صفر اعتماديات خارجية).
+  - ملاحظة الخطة الحالية: يعمل المشروع على خطة Supabase الحالية التي تدار نسخها الفيزيائية عبر البنية السحابية للمشروع دون أداة لقطة فورية يدوية عبر API؛ لذا تم توثيق نقطة `WAL LSN` وجرد الأعداد وبصمات `SHA-256` الحتمية لكامل بيانات الجداول العشرة قبل التنفيذ وبعده لإثبات عدم المساس بأي سجل.
+- **تنفيذ الهجرة `009`**:
+  - الأداة الرسمية المستخدمة: `supabase.create_migration` (تطبيق ذري مع التراجع التلقائي عند أي خطأ).
+  - النسخة المسجلة في `supabase_migrations.schema_migrations`: **`20261206014628` — `menuz_v5_1_1_fixes`**.
+- **نتائج التحقق من المخطط والدوال والصلاحيات بعد الهجرة**:
+  - العمود `public.menu_feedback.share_channel` (`text`, `YES` nullable) والقيد `chk_menu_feedback_share_channel` (`whatsapp` | `sms` | `general` | `NULL`) موجودان وفعالان.
+  - الفهرسان `idx_menu_feedback_channel_created_desc` و`idx_menu_feedback_created_id_desc` (`created_at DESC, id DESC`) منشآن وفعالان.
+  - الدوال الخمس مسجلة بتواقيعها النهائية الفريدة دون أي التباس (`SQLSTATE 42725` مستحيل):
+    1. `submit_menu_feedback(uuid, uuid, integer, text, text, timestamptz, text)` — `anon_exec: false`, `authenticated_exec: false`, `service_role_exec: true`.
+    2. `get_menu_feedback_stats(uuid, integer, text, text, text, timestamptz)` — `anon_exec: false`, `authenticated_exec: true`, `service_role_exec: true` (مع حارس `42501` داخلي للسوبر أدمن و`service_role` فقط).
+    3. `get_platform_analytics_summary(text)` — `anon_exec: false`, `authenticated_exec: true`, `service_role_exec: true` (مع حارس `42501` داخلي للسوبر أدمن و`service_role` فقط).
+    4. `reorder_tenant_entities(uuid, text, uuid[], uuid)` — `anon_exec: false`, `authenticated_exec: true`, `service_role_exec: true` (مع عزل صارم للجهة والتصنيف).
+    5. `seed_rich_showcase_menu_if_empty(uuid, boolean)` — `anon_exec: false`, `authenticated_exec: true`, `service_role_exec: true` (`pg_advisory_xact_lock` + `FOR UPDATE`؛ وأعاد فعلياً `skipped_existing` على جهة `demo` دون أي تعديل).
+  - سياسات **RLS** مفعلة (`rls_enabled = true`) على جميع جداول `public` الـ 17 دون استثناء.
+- **مطابقة سلامة البيانات قبل الهجرة وبعدها وبعد الإطلاق (`100% Bit-for-Bit Match`)**:
 
-1. إجراء جولة معاينة بصرية سريعة من هاتف حقيقي وسطح مكتب على رابط Preview الجاهز (`https://menuz-23-git-arena-e29ff9eb-menuz-23-samer-z.vercel.app`).
-2. الموافقة على تطبيق `supabase/migrations/009_menuz_v5_1_1_fixes.sql` على Supabase Production.
-3. الموافقة على دمج **PR #7** في الفرع `main` لإطلاق الإصدار في الإنتاج.
+| الجدول | العدد قبل `009` | العدد بعد الإطلاق | بصمة `SHA-256` قبل `009` وبعده | المطابقة |
+|---|---:|---:|---|---|
+| `tenants` | 4 | 4 | `f3ef44ad5f783f0ed2d53c517d11b24f61028a366a2f6f65545262a1752ad30a` | مطابقة 100% |
+| `profiles` | 5 | 5 | `b4f22ccf212ef4546a36db02b979c82da50e97c04a18af276d8639b06362fdc5` | مطابقة 100% |
+| `categories` | 8 | 8 | `98d0b38d8cf9a714cd12088a95a75c4405d71428a59f3b5aec04d291093adfd3` | مطابقة 100% |
+| `menu_items` | 29 | 29 | `82c6499b9be7a206a8d5bc9ed7a1879d17760b4bb5b055b7d16de9ff8859aa4d` | مطابقة 100% |
+| `offers` | 4 | 4 | `84a8366f5ac042978f41b086436a551fc7539777c3318171a8bb1a705e8791cd` | مطابقة 100% |
+| `wallets` | 4 | 4 | `b80cedd08b55ad6e348c60d8fdcea4623127e42db29b9d67340581f6fece818e` | مطابقة 100% |
+| `notifications` | 3 | 3 | `9241e082406a845fda0d83f890e928cc7abe9dac57fddc73601f79faaa460aba` | مطابقة 100% |
+| `push_subscriptions` | 5 | 5 | 5 سجلات نشطة محفوظة بالكامل دون أي تعديل | مطابقة 100% |
+| `menu_feedback` | 1 | 1 | `c3d38213fdb04737b576be8500528207403def520c87a6b850826f6e9276719c` | مطابقة 100% |
+| `contact_messages` | 1 | 1 | `7604901eccd956fe29fa3a6cf0f104f9317d9cf95ee0172d8fe17ad4fb50fd8a` | مطابقة 100% |
+
+---
+
+### 13.3 نتائج اختبارات البناء والفحوص الحية بعد الإطلاق (Test, Smoke & Stability Results)
+
+#### أ. اختبارات ما قبل الإطلاق وبناء Vercel Production
+- `npm ci` -> `exit 0` (`442` حزمة مفحوصة؛ `embedded-postgres` في `devDependencies` فقط وخارج حزمة الإنتاج).
+- `npm run typecheck` (`tsc --noEmit`) -> `exit 0` (صفر أخطاء).
+- `npm run lint` (`next lint`) -> `exit 0` (`No ESLint warnings or errors`).
+- `npm test` -> `exit 0` (**`38/38` اختباراً ناجحاً** على PostgreSQL 17 الحقيقي + PGlite + Service Worker VM + مصالحة الترقيم والفاتورة).
+- `npm run build` (محلياً وعلى Vercel Production `dpl_DjyWFs12XQeWfBe6N8WHwBQzdjvL`) -> `exit 0` (`30/30` مساراً ثابتاً وديناميكياً دون أخطاء، `Middleware 95.3 kB`).
+
+#### ب. فحوص الدخان الحية على `https://menuz-23.vercel.app` (Live Production Smoke Tests)
+1. **الصحة والجاهزية (`/api/health`)**: أعاد `200 OK` بالحمل الحي `{"ok":true,"service":"menuz-platform","tenants":4,"timestamp":"2026-12-06T01:51:18.934Z"}`.
+2. **الصفحات العامة والتسويقية (`/`, `/services`, `/contact`, `/offline`, `/login`)**: تعمل جميعها بالعربية واتجاه RTL الصحيح مع المعاينة التفاعلية الحية وهوية شركة سامرز للحلول الذكية.
+3. **منيوهات جميع الجهات النشطة الأربع في الإنتاج (`4/4`)**:
+   - `https://menuz-23.vercel.app/m/demo` ("مينوز التجريبي"): عرض سليم لكامل الأصناف الـ `15`، التصنيفات الـ `3`، العرضين النشطين، أنماط العرض الثلاثة (`بطاقات` / `قائمة` / `كلاسيكي`)، الأحجام (`اختر الحجم`)، النكهات (`اختر النكهة`)، وحالة نفاد الصنف (`غير متوفر`).
+   - `https://menuz-23.vercel.app/m/indomito` ("إندوميتو"): عرض سليم لكامل الأصناف الـ `13` والتصنيفات الـ `4` والأصناف المميزة.
+   - `https://menuz-23.vercel.app/m/alwaleed` ("الوليد للوجبات السريعة"): عرض سليم لتصنيفه وصنفه النشط وهويته اللونية دون مساس.
+   - `https://menuz-23.vercel.app/m/frieszone` ("فرايز زون"): عرض سليم لحالة المنيو الفارغ (`الكل (0)`) وهويته البصرية دون إدخال أي بيانات تجريبية أو وهمية.
+4. **ملفات Manifest المعزولة لكل جهة وService Worker**:
+   - `/api/manifest/demo`, `/api/manifest/indomito`, `/api/manifest/alwaleed`, `/api/manifest/frieszone` تعيد جميعها `id: "/pwa/{tenantId}"` و`scope: "/m/{slug}"` وأيقونات `192x192` و`512x512` (`any` + `maskable`) المستقلة لكل مطعم.
+   - `https://menuz-23.vercel.app/sw.js` يخدم فعلياً الإصدار **`CACHE_VERSION = "menuz-v5.1.1"`** مع قائمة `TRUSTED_PUBLIC_IMAGE_HOSTS` وقواعد `classifyPublicImageTarget` و`isCacheableImageResponse` المحدثة.
+5. **حماية الإدارة والواجهات السرية**:
+   - زيارة `/admin` و`/dashboard` بدون جلسة تعيد التوجيه فوراً إلى `/login?redirect=%2Fadmin` و`/login?redirect=%2Fdashboard`.
+   - طلبات القراءة غير المصرحة إلى `/api/menu-feedback` و`/api/analytics/summary` تُرفض فوراً (`401 Unauthorized`).
+   - لم يتم إرسال أي طلبات وهمية أو إشعارات تجريبية إلى أرقام المطاعم الحقيقية حفاظاً على سلامة العمليات التشغيلية للعملاء.
+
+#### ج. مراقبة الاستقرار بعد الإطلاق (Post-Release Stability Monitoring)
+- **صحة خدمات Supabase Production (`fmdfueuezjhnwwchoock`)**: جميع الخدمات (`auth`, `db`, `rest`, `realtime`, `storage`, `pg_bouncer`, `pooler`) في حالة **`ACTIVE_HEALTHY`** (`error: null`).
+- **مؤشرات محرك PostgreSQL (`pg_stat_database` & `pg_stat_activity` عند `2026-12-06T01:52:42Z`)**:
+  - `deadlocks: 0` | `conflicts: 0` | `temp_files: 0` | `active_lock_waits: 0` | `recent_rate_limit_blocks_15m: 0` | `active_login_lockouts: 0`.
+- **شفافية الفحوص ذات القيود البيئية**:
+  - *التفاعل البصري الحي داخل جلسة متصفح مسجّلة الدخول في `/admin` و`/dashboard` على النطاق العام*: لا تتوفر بيانات دخول بشرية لحساب المدير داخل بيئة الوكيل (التزاماً بسياسة عدم طلب أو تخزين كلمات المرور)، كما لا يتوفر متصفح Chromium رسومي داخل الحاوية؛ وتم التحقق من شق الحماية والتوجيه حيّاً على `https://menuz-23.vercel.app`، ومن شق الصلاحيات والدوال والإحصائيات حيّاً على قاعدة بيانات الإنتاج `fmdfueuezjhnwwchoock`، ومن منطق الواجهة والترقيم عبر حزمة الاختبارات الآلية (`38/38`).
+  - *تدفق سجلات استدعاء الدوال اللحظية في Vercel Runtime*: موصل Vercel المتاح يوفّر سجلات البناء والنشر الكاملة (`get_deployment_events` — مفحوصة بالكامل ونظيفة) وأحداث النطاقات (`list_user_events`) دون أداة بث سجلات استدعاء وقت التشغيل المباشر؛ وتم التحقق من سلامة وقت التشغيل الفعلي عبر الاستدعاءات الحية الناجحة لـ `/api/health` و`/api/manifest/[slug]` وSSR لجميع الجهات النشطة ومؤشرات صحة قاعدة البيانات.
+
+---
+
+### 13.4 الروابط الرسمية المباشرة (Direct Links)
+1. **رابط المنصة الرسمي في الإنتاج (Production URL)**: https://menuz-23.vercel.app
+2. **رابط المنيو التجريبي الحي (`/m/demo`)**: https://menuz-23.vercel.app/m/demo
+3. **رابط نموذج لمطعم فعلي نشط (`/m/indomito`)**: https://menuz-23.vercel.app/m/indomito
+4. **رابط فحص الصحة الحي (`/api/health`)**: https://menuz-23.vercel.app/api/health
+5. **رابط Pull Request المدمج (PR #7)**: https://github.com/samer-zz/menuz-23/pull/7
+6. **رابط نشر الإنتاج في Vercel (`dpl_DjyWFs12XQeWfBe6N8WHwBQzdjvL`)**: https://vercel.com/samer-z/menuz-23/DjyWFs12XQeWfBe6N8WHwBQzdjvL
+
