@@ -70,6 +70,9 @@ test("Demo menu photography is local, item-scoped, and optimized WebP", async ()
     ["5e947997-e002-4d3e-b1db-32da20d5cc7e", "/demo-menu/burger-classic.webp"],
     ["acca82e8-6bf3-4eb1-b47d-d276313e5ca1", "/demo-menu/mango-juice.webp"],
     ["0db127ee-8030-45a0-b1d9-e10db9712211", "/demo-menu/cheesecake-berries.webp"],
+    ["2b34e2cf-05b5-4568-90cc-c341170a5968", "/demo-menu/hibiscus-tea.webp"],
+    ["3bc7f00b-4bd7-47f1-bc91-a013fb8cddf3", "/demo-menu/french-fries.webp"],
+    ["5942e19a-0cf2-4d22-82fa-7047e1ad7415", "/demo-menu/jalapeno-cheese-fries.webp"],
     ["fb6726b5-27e5-420b-aade-2e4f1e890efe", "/demo-menu/ramen-noodles.webp"],
   ];
 

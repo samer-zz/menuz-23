@@ -92,7 +92,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     price: 600,
     badge: "🆕 متعدد النكهات",
     optionTag: "اختر النكهة",
-    imageUrl: "/demo-menu/lemon-mint.webp",
+    imageUrl: "/demo-menu/hibiscus-tea.webp",
   },
   {
     id: "berry-cheesecake",
