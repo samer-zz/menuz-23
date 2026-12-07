@@ -2492,7 +2492,15 @@ test("Trusted Opaque Image Cache Allowlist & SW/Prewarm Parity: allows trusted o
       buckets.get(`menuz-tenant-media-${TENANT_UUID}`).size <= 60,
       true
     );
-    assert.equal(buckets.get("menuz-v5.1.1-shared-images").size <= 80, true);
+    // Derive the active SW cache version instead of hardcoding it so version
+    // bumps (menuz-v6+) keep this contract test valid across releases.
+    const swSource = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+    const activeCacheVersion = /const CACHE_VERSION = "([^"]+)"/.exec(swSource)?.[1];
+    assert.ok(activeCacheVersion, "CACHE_VERSION must be declared in public/sw.js");
+    assert.equal(
+      buckets.get(`${activeCacheVersion}-shared-images`).size <= 80,
+      true
+    );
   } finally {
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;

@@ -44,6 +44,8 @@ import {
   UtensilsCrossed,
   ImagePlus,
   RotateCcw,
+  Lock,
+  Home,
 } from "lucide-react";
 import type {
   CartItem,
@@ -139,6 +141,75 @@ const BADGE_STYLES: Record<ItemBadge, string> = {
   limited_offer: "bg-amber-500/90 text-slate-950",
   unavailable: "bg-rose-600/90 text-white",
 };
+
+type SocialPlatform = "instagram" | "facebook" | "tiktok";
+
+const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = {
+  instagram: "Instagram",
+  facebook: "Facebook",
+  tiktok: "TikTok",
+};
+
+/** Build a safe external profile URL from a stored handle or full URL. */
+function buildSocialProfileUrl(
+  platform: SocialPlatform,
+  rawValue: string
+): string | null {
+  const value = rawValue.trim();
+  if (!value) return null;
+  if (value.startsWith("http://") || value.startsWith("https://")) {
+    try {
+      const parsed = new URL(value);
+      const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+      const isTrustedHost =
+        host === "instagram.com" ||
+        host.endsWith(".instagram.com") ||
+        host === "facebook.com" ||
+        host.endsWith(".facebook.com") ||
+        host === "tiktok.com" ||
+        host.endsWith(".tiktok.com");
+      // Reject unknown hosts — never link to unverified destinations.
+      if (!isTrustedHost) return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+  const handle = value.replace(/^@+/, "");
+  if (!handle) return null;
+  if (platform === "instagram") return `https://instagram.com/${handle}`;
+  if (platform === "facebook") return `https://facebook.com/${handle}`;
+  return `https://www.tiktok.com/@${handle}`;
+}
+
+/** Short date-only label for offer validity (never throws on bad input). */
+function formatOfferEndDate(dateStr: string): string | null {
+  try {
+    return new Intl.DateTimeFormat("ar-YE", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }).format(new Date(dateStr));
+  } catch {
+    return null;
+  }
+}
+
+/** Display only the stored handle — never invent account names. */
+function deriveSocialHandleLabel(rawValue: string): string | null {
+  const value = rawValue.trim();
+  if (!value) return null;
+  if (value.startsWith("http://") || value.startsWith("https://")) {
+    try {
+      const parsed = new URL(value);
+      const lastSegment = parsed.pathname.split("/").filter(Boolean).pop();
+      return lastSegment ? decodeURIComponent(lastSegment) : parsed.hostname.replace(/^www\./, "");
+    } catch {
+      return null;
+    }
+  }
+  return value.replace(/^@+/, "");
+}
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -844,6 +915,29 @@ export function PublicMenuClient({
       return true;
     });
   }, [liveOffers]);
+
+  // Verified tenant social accounts stored in the tenant record only.
+  const footerSocials = useMemo(() => {
+    const candidates: [SocialPlatform, string | null][] = [
+      ["instagram", liveTenant.instagram],
+      ["facebook", liveTenant.facebook],
+      ["tiktok", liveTenant.tiktok],
+    ];
+    const entries: { platform: SocialPlatform; url: string; handle: string }[] =
+      [];
+    for (const [platform, raw] of candidates) {
+      if (!raw) continue;
+      const url = buildSocialProfileUrl(platform, raw);
+      if (!url) continue;
+      const handle = deriveSocialHandleLabel(raw);
+      entries.push({
+        platform,
+        url,
+        handle: handle || SOCIAL_PLATFORM_LABELS[platform],
+      });
+    }
+    return entries;
+  }, [liveTenant.instagram, liveTenant.facebook, liveTenant.tiktok]);
 
   // Sorted categories
   const sortedCategories = useMemo(
@@ -1689,11 +1783,12 @@ export function PublicMenuClient({
           <div className="flex items-center justify-between gap-2 mb-5 sm:mb-7">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1.5 bg-black/40 hover:bg-black/55 backdrop-blur-md border border-white/15 transition shrink-0"
+              aria-label="العودة إلى منصة مينوز"
+              className="inline-flex items-center gap-2 rounded-full px-3 sm:px-3.5 py-2 bg-black/45 hover:bg-black/60 backdrop-blur-md border border-white/20 transition shrink-0 min-h-[40px]"
               title="العودة إلى منصة مينوز"
             >
-              <MenuzLogo forceTheme="dark" height={21} />
-              <ChevronLeft className="w-3.5 h-3.5 text-white/75" />
+              <MenuzLogo forceTheme="dark" height={26} />
+              <ChevronLeft className="w-4 h-4 text-white/80" aria-hidden="true" />
             </Link>
 
             <div className="flex items-center gap-1.5 sm:gap-2">
@@ -1931,7 +2026,12 @@ export function PublicMenuClient({
           }}
         >
           <div className="max-w-6xl mx-auto px-3.5 sm:px-6 py-3">
-            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
+            <div
+              role="region"
+              aria-label="عروض المنيو النشطة"
+              tabIndex={0}
+              className="flex items-center gap-3 overflow-x-auto no-scrollbar focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange rounded-xl"
+            >
               {activeOffers.map((offer) => (
                 <div
                   key={offer.id}
@@ -1939,30 +2039,39 @@ export function PublicMenuClient({
                     backgroundColor: palette.card,
                     borderColor: hexWithAlpha(palette.accent, 0.35),
                   }}
-                  className="shrink-0 flex items-center gap-3 rounded-2xl px-4 py-2.5 border shadow-sm"
+                  className="shrink-0 w-[280px] sm:w-[340px] flex items-start gap-3 rounded-2xl px-4 py-2.5 border shadow-sm"
                 >
                   <span
-                    className="px-2.5 py-1 rounded-lg text-xs font-extrabold"
+                    className="px-2.5 py-1 rounded-lg text-xs font-extrabold shrink-0"
                     style={{
                       backgroundColor: palette.accent,
                       color: palette.buttonText,
                     }}
                   >
                     {offer.badge_text ||
+                      offer.discount_text ||
                       (offer.discount_percentage
                         ? `خصم ${offer.discount_percentage}%`
                         : "عرض خاص")}
                   </span>
-                  <div>
-                    <p className="text-xs sm:text-sm font-extrabold">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs sm:text-sm font-extrabold leading-snug">
                       {offer.title}
                     </p>
                     {offer.description && (
                       <p
-                        className="text-[11px]"
+                        className="text-[11px] leading-relaxed line-clamp-2"
                         style={{ color: palette.mutedText }}
                       >
                         {offer.description}
+                      </p>
+                    )}
+                    {offer.ends_at && formatOfferEndDate(offer.ends_at) && (
+                      <p
+                        className="text-[10px] font-semibold mt-0.5"
+                        style={{ color: palette.mutedText }}
+                      >
+                        ساري حتى {formatOfferEndDate(offer.ends_at)}
                       </p>
                     )}
                   </div>
@@ -2875,7 +2984,7 @@ export function PublicMenuClient({
         )}
       </main>
 
-      {/* ==================== BOTTOM BRANDING FOOTER (ZERO EXCESS GAP) ==================== */}
+      {/* ==================== BOTTOM FOOTER: WALLETS · TENANT INFO · SOCIAL · INSTALL · MENUZ ==================== */}
       <footer
         className={cn(
           "border-t pt-6 sm:pt-8 transition-all",
@@ -2889,107 +2998,403 @@ export function PublicMenuClient({
         }}
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-4">
+          {/* ---- أ. المحافظ الإلكترونية ---- */}
           {liveWallets.length > 0 && (
-            <div
-              className="flex flex-wrap items-center justify-center sm:justify-between gap-2 pb-3 border-b"
-              style={{ borderColor: palette.border }}
+            <section
+              aria-labelledby="menu-footer-wallets-heading"
+              className="rounded-3xl border p-4 sm:p-5 space-y-3"
+              style={{
+                backgroundColor: palette.card,
+                borderColor: palette.border,
+              }}
             >
-              <span
-                className="text-[11px] font-bold flex items-center gap-1.5"
-                style={{ color: palette.mutedText }}
-              >
-                <WalletIcon
-                  className="w-3.5 h-3.5"
-                  style={{ color: palette.accent }}
-                />
-                <span>المحافظ الإلكترونية المعتمدة (اضغط لنسخ الرقم):</span>
-              </span>
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
-                {liveWallets.map((w) => (
-                  <button
-                    key={`footer-wallet-${w.id}`}
-                    type="button"
-                    onClick={() => copyWalletNumber(w.account_number)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition hover:opacity-90"
-                    style={{
-                      backgroundColor: palette.card,
-                      borderColor: palette.border,
-                      color: palette.text,
-                    }}
-                    title={w.account_name ? `باسم: ${w.account_name}` : w.name}
-                  >
-                    <span>{w.name}:</span>
-                    <span dir="ltr" className="font-mono">
-                      {w.account_number}
-                    </span>
-                    {copiedAccount === w.account_number ? (
-                      <Check className="w-3 h-3 text-emerald-500" />
-                    ) : (
-                      <Copy className="w-3 h-3 opacity-60" />
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-5 text-center sm:text-right">
-          <div className="flex items-center gap-3">
-            {liveTenant.logo_url && (
-              <div className="w-10 h-10 rounded-xl p-1 bg-white/95 border border-slate-200/70 dark:border-white/15 flex items-center justify-center shrink-0">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={liveTenant.logo_url}
-                  alt={liveTenant.name_ar}
-                  className="w-full h-full object-contain"
-                />
-              </div>
-            )}
-            <div className="space-y-0.5">
-              <p className="text-sm font-extrabold">{liveTenant.name_ar}</p>
-              <p className="text-xs" style={{ color: palette.mutedText }}>
-                نتمنى لكم وجبة شهية وتجربة ممتعة
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-4">
-            <Link
-              href="/"
-              className="flex items-center gap-2 hover:opacity-80 transition"
-            >
-              <MenuzLogo height={26} />
-              <div className="text-right">
+              <div className="space-y-1">
+                <h2
+                  id="menu-footer-wallets-heading"
+                  className="text-sm font-extrabold flex items-center gap-2"
+                >
+                  <WalletIcon
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: palette.accent }}
+                    aria-hidden="true"
+                  />
+                  <span>المحافظ الإلكترونية المعتمدة</span>
+                </h2>
                 <p
-                  className="text-[11px] font-bold"
+                  className="text-[11px] leading-relaxed"
                   style={{ color: palette.mutedText }}
                 >
-                  مشغّل بواسطة منصة مينوز
-                </p>
-                <p className="text-[10px]" style={{ color: palette.accent }}>
-                  احصل على منيو مطعمك الآن
+                  انسخ رقم الحساب وحوّل المبلغ، ثم أرفق صورة التحويل مع طلبك عبر
+                  واتساب.
                 </p>
               </div>
-            </Link>
-            <span
-              className="hidden sm:inline opacity-30"
-              style={{ color: palette.mutedText }}
-            >
-              |
-            </span>
-            <Link
-              href="/about"
-              className="flex items-center gap-2 hover:opacity-80 transition"
-            >
-              <SamerzLogo size={26} />
-              <span
-                className="text-[11px] font-semibold"
+
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {liveWallets.map((w) => (
+                  <li
+                    key={`footer-wallet-${w.id}`}
+                    className="flex items-center gap-3 rounded-2xl border p-3"
+                    style={{
+                      backgroundColor: palette.surface,
+                      borderColor: palette.border,
+                    }}
+                  >
+                    {w.logo_url ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={w.logo_url}
+                        alt=""
+                        aria-hidden="true"
+                        className="w-9 h-9 rounded-xl object-contain bg-white shrink-0 border"
+                        style={{ borderColor: palette.border }}
+                      />
+                    ) : (
+                      <span
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: palette.accentSoft,
+                          color: palette.accent,
+                        }}
+                        aria-hidden="true"
+                      >
+                        <WalletIcon className="w-4 h-4" />
+                      </span>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-extrabold truncate">{w.name}</p>
+                      {w.account_name && (
+                        <p
+                          className="text-[11px] truncate"
+                          style={{ color: palette.mutedText }}
+                        >
+                          باسم: {w.account_name}
+                        </p>
+                      )}
+                      <p
+                        dir="ltr"
+                        className="font-mono text-sm font-bold text-right break-all"
+                        style={{ color: palette.accent }}
+                      >
+                        {w.account_number}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => copyWalletNumber(w.account_number)}
+                      aria-label={`نسخ رقم محفظة ${w.name}`}
+                      title="نسخ رقم الحساب"
+                      className="shrink-0 inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2.5 rounded-xl border text-[11px] font-extrabold transition hover:opacity-85"
+                      style={{
+                        backgroundColor: palette.accentSoft,
+                        borderColor: palette.border,
+                        color: palette.accent,
+                      }}
+                    >
+                      {copiedAccount === w.account_number ? (
+                        <>
+                          <Check className="w-4 h-4" aria-hidden="true" />
+                          <span>تم النسخ</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" aria-hidden="true" />
+                          <span>نسخ</span>
+                        </>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* ---- ب. بيانات الجهة ---- */}
+          <section
+            aria-labelledby="menu-footer-tenant-heading"
+            className="rounded-3xl border p-4 sm:p-5 space-y-3"
+            style={{
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+            }}
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              {liveTenant.logo_url ? (
+                <span className="w-12 h-12 rounded-2xl p-1 bg-white border flex items-center justify-center shrink-0">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={liveTenant.logo_url}
+                    alt={`شعار ${liveTenant.name_ar}`}
+                    className="w-full h-full object-contain"
+                  />
+                </span>
+              ) : (
+                <span
+                  className="w-12 h-12 rounded-2xl flex items-center justify-center text-lg font-extrabold shrink-0"
+                  style={{
+                    backgroundColor: palette.accentSoft,
+                    color: palette.accent,
+                  }}
+                  aria-hidden="true"
+                >
+                  {liveTenant.name_ar.slice(0, 1)}
+                </span>
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <h2
+                  id="menu-footer-tenant-heading"
+                  className="text-sm sm:text-base font-extrabold leading-snug"
+                >
+                  {liveTenant.name_ar}
+                </h2>
+                {liveTenant.name_en && (
+                  <p
+                    className="text-[11px] font-semibold"
+                    style={{ color: palette.mutedText }}
+                  >
+                    {liveTenant.name_en}
+                  </p>
+                )}
+                {liveTenant.description && (
+                  <p
+                    className="text-xs leading-relaxed"
+                    style={{ color: palette.mutedText }}
+                  >
+                    {liveTenant.description}
+                  </p>
+                )}
+                <p
+                  className="text-[11px]"
+                  style={{ color: palette.mutedText }}
+                >
+                  نتمنى لكم وجبة شهية وتجربة ممتعة
+                </p>
+              </div>
+            </div>
+
+            <dl className="space-y-2 text-xs border-t pt-3" style={{ borderColor: palette.border }}>
+              {liveTenant.address && (
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <MapPin
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                    style={{ color: palette.accent }}
+                    aria-hidden="true"
+                  />
+                  <dd className="min-w-0 leading-relaxed break-words">
+                    {liveTenant.address}
+                  </dd>
+                </div>
+              )}
+              {liveTenant.phone && (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Phone
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: palette.accent }}
+                    aria-hidden="true"
+                  />
+                  <dd className="min-w-0">
+                    <a
+                      href={`tel:${liveTenant.phone}`}
+                      dir="ltr"
+                      className="font-mono font-bold hover:underline"
+                    >
+                      {liveTenant.phone}
+                    </a>
+                  </dd>
+                </div>
+              )}
+              {liveTenant.whatsapp && (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <MessageCircle
+                    className="w-4 h-4 shrink-0 text-emerald-500"
+                    aria-hidden="true"
+                  />
+                  <dd className="min-w-0">
+                    <a
+                      href={buildWhatsAppUrl(
+                        liveTenant.whatsapp,
+                        `مرحباً ${liveTenant.name_ar}`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-bold hover:underline"
+                    >
+                      تواصل عبر واتساب
+                    </a>
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </section>
+
+          {/* ---- ج. حسابات السوشيال ميديا ---- */}
+          {footerSocials.length > 0 && (
+            <section aria-labelledby="menu-footer-social-heading">
+              <h2
+                id="menu-footer-social-heading"
+                className="text-xs font-extrabold mb-2"
+              >
+                تابعنا على
+              </h2>
+              <div className="flex flex-wrap gap-2">
+                {footerSocials.map((social) => {
+                  const Icon =
+                    social.platform === "instagram"
+                      ? Instagram
+                      : social.platform === "facebook"
+                        ? Facebook
+                        : null;
+                  return (
+                    <a
+                      key={social.platform}
+                      href={social.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 max-w-full min-h-[44px] rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85"
+                      style={{
+                        backgroundColor: palette.card,
+                        borderColor: palette.border,
+                        color: palette.text,
+                      }}
+                      aria-label={`حساب ${liveTenant.name_ar} على ${SOCIAL_PLATFORM_LABELS[social.platform]}`}
+                    >
+                      {Icon ? (
+                        <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <span
+                          className="text-[10px] font-black shrink-0"
+                          aria-hidden="true"
+                        >
+                          TT
+                        </span>
+                      )}
+                      <span className="min-w-0">
+                        <span className="block truncate">
+                          {SOCIAL_PLATFORM_LABELS[social.platform]}
+                        </span>
+                        <span
+                          className="block truncate text-[10px] font-semibold"
+                          style={{ color: palette.mutedText }}
+                          dir="ltr"
+                        >
+                          {social.handle}
+                        </span>
+                      </span>
+                    </a>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* ---- د. تثبيت التطبيق ---- */}
+          <section
+            aria-labelledby="menu-footer-install-heading"
+            className="rounded-3xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            style={{
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+            }}
+          >
+            <div className="min-w-0 text-center sm:text-right">
+              <h2
+                id="menu-footer-install-heading"
+                className="text-sm font-extrabold"
+              >
+                ثبّت تطبيق {liveTenant.name_ar}
+              </h2>
+              <p
+                className="text-[11px] leading-relaxed"
                 style={{ color: palette.mutedText }}
               >
-                تطوير شركة سامرز للحلول الذكية
-              </span>
+                افتح المنيو مباشرة من شاشة هاتفك حتى دون اتصال بالإنترنت.
+              </p>
+            </div>
+            <PwaInstallButton
+              tenantName={liveTenant.name_ar}
+              tenantId={liveTenant.id}
+              tenantSlug={liveTenant.slug}
+              accentColor={palette.accent}
+              variant="outline"
+              label="تثبيت التطبيق"
+              className="w-full justify-center sm:w-auto shrink-0"
+            />
+          </section>
+
+          {/* ---- هـ. توقيع منيوز ---- */}
+          <section
+            aria-label="منصة مينوز"
+            className="rounded-3xl border p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4"
+            style={{
+              backgroundColor: palette.card,
+              borderColor: palette.border,
+            }}
+          >
+            <div className="flex flex-col sm:flex-row items-center gap-3.5 min-w-0 text-center sm:text-right">
+              <Link
+                href="/"
+                className="shrink-0 hover:opacity-85 transition"
+                aria-label="الصفحة الرئيسية لمنصة مينوز"
+              >
+                <MenuzLogo height={34} />
+              </Link>
+              <div className="min-w-0 space-y-0.5">
+                <p
+                  className="text-xs font-extrabold"
+                  style={{ color: palette.accent }}
+                >
+                  امسح.. اطلب.. واستمتع
+                </p>
+                <p
+                  className="text-[11px] leading-relaxed"
+                  style={{ color: palette.mutedText }}
+                >
+                  القائمة الرقمية الذكية — تصفح فوري وسلة طلبات ذكية من جوالك.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/"
+              className="shrink-0 inline-flex items-center justify-center gap-2 min-h-[44px] rounded-xl px-4 py-2.5 text-xs font-extrabold transition hover:brightness-110"
+              style={{
+                backgroundColor: palette.primary,
+                color: palette.primaryButtonText,
+              }}
+            >
+              <Home className="w-4 h-4" aria-hidden="true" />
+              <span>الصفحة الرئيسية</span>
             </Link>
-          </div>
+          </section>
+
+          {/* ---- و. سامرز + الحقوق + دخول الإدارة ---- */}
+          <div
+            className="pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-3 text-[11px] text-center sm:text-right"
+            style={{ borderColor: palette.border, color: palette.mutedText }}
+          >
+            <div className="flex flex-col sm:flex-row items-center gap-2.5 min-w-0">
+              <Link
+                href="/about"
+                className="shrink-0 hover:opacity-85 transition"
+                aria-label="الصفحة التعريفية بشركة سامرز للحلول الذكية"
+              >
+                <SamerzLogo size={30} />
+              </Link>
+              <p className="leading-relaxed">
+                فكرة وتصميم وبرمجة شركة سامرز للحلول الذكية — جميع الحقوق
+                محفوظة © {new Date().getFullYear()}
+              </p>
+            </div>
+
+            <Link
+              href="/login"
+              aria-label="دخول لوحة الإدارة"
+              title="دخول لوحة الإدارة"
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2.5 min-h-[44px] font-bold opacity-80 hover:opacity-100 transition shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>الإدارة</span>
+            </Link>
           </div>
         </div>
       </footer>

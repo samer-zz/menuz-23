@@ -227,7 +227,7 @@ export function LandingView() {
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   <span>شركة سامرز للحلول الذكية</span>
                   <span className="opacity-50">•</span>
-                  <span>{arDictionary.brand.nameEn} v5.1</span>
+                  <span>{arDictionary.brand.nameEn}</span>
                 </div>
 
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300 text-[11px] sm:text-xs font-extrabold">
@@ -331,7 +331,7 @@ export function LandingView() {
                         <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-brand-orange animate-pulse" />
                       </span>
                       <span className="px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        معاينة تفاعلية • v5.1
+                        معاينة تفاعلية
                       </span>
                     </div>
                   </div>
@@ -584,7 +584,7 @@ export function LandingView() {
       <section className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8">
         <div className="max-w-7xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-9 sm:mb-14 space-y-2.5">
-            <span className="text-xs font-extrabold tracking-wider text-brand-orange uppercase">
+            <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/25">
               لماذا مينوز | MENUZ؟
             </span>
             <h2 className="text-2xl sm:text-4xl font-extrabold leading-tight">
@@ -607,7 +607,7 @@ export function LandingView() {
                   viewport={{ once: true, amount: 0.15 }}
                   custom={idx}
                   variants={fadeUp}
-                  className="group rounded-2xl p-5 sm:p-6 glass-panel hover:border-brand-orange/50 transition-all duration-300"
+                  className="group rounded-2xl p-5 sm:p-6 glass-panel menuz-fold-pattern hover:border-brand-orange/50 transition-all duration-300"
                 >
                   <div className="flex items-start sm:block gap-3.5">
                     <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-brand-orange/12 border border-brand-orange/25 flex items-center justify-center sm:mb-4 shrink-0 group-hover:scale-105 transition-transform">
@@ -633,7 +633,7 @@ export function LandingView() {
       <section className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8 bg-slate-100/70 dark:bg-navy-900/40 border-y border-navy-700/10 dark:border-white/5">
         <div className="max-w-7xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-9 sm:mb-14 space-y-2.5">
-            <span className="text-xs font-extrabold text-brand-orange">
+            <span className="inline-flex items-center px-4 py-1.5 rounded-full text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/25">
               بسيط وسريع
             </span>
             <h2 className="text-2xl sm:text-4xl font-extrabold">
