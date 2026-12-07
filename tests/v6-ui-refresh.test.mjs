@@ -304,6 +304,25 @@ test("v6 homepage keeps working routes and drops stale version badges", () => {
   assert.match(src, /rounded-full text-xs font-bold bg-brand-orange\/15/);
 });
 
+test("v6 demo data and homepage carry no fake discount claims", () => {
+  const sql = read("supabase/migrations/010_demo_menu_refresh.sql");
+  // No crossed-out "was" prices baked into the demo menu rows.
+  assert.ok(!/2200,\s*2500/.test(sql) && !/2600,\s*3000/.test(sql));
+  assert.ok(
+    /2200, null, '\/demo-menu\/burger-cheese\.webp'/.test(sql) &&
+      /2600, null, '\/demo-menu\/pizza-pepperoni\.webp'/.test(sql)
+  );
+  // No invented percentage discounts or stale version promo copy.
+  assert.ok(!/limited_offer/.test(sql));
+  assert.ok(!/وفر\s*\d+\s*%/i.test(sql));
+  assert.ok(!/v3\.0/.test(sql));
+  assert.match(sql, /discount_text = 'سعر موحد'/);
+
+  // Homepage preview must not show a struck-through original price either.
+  const landing = read("src/components/marketing/landing-view.tsx");
+  assert.ok(!/originalPrice:\s*\d/.test(landing));
+});
+
 test("v6 internal hrefs used by the menu page resolve to real routes", () => {
   const src = read("src/components/menu/public-menu-client.tsx");
   const hrefs = [...src.matchAll(/href="(\/[^"]*)"/g)].map((m) => m[1]);

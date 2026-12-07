@@ -69,7 +69,6 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     cat: "وجبات سريعة",
     subtitle: "إضافات اختيارية: جبن شيدر • صوص ترافل",
     price: 1800,
-    originalPrice: 2200,
     badge: "🔥 الأكثر طلباً",
     imageUrl: "/demo-menu/burger-classic.webp",
   },

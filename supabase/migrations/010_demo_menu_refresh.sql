@@ -122,8 +122,8 @@ begin
      'برجر سماش دبل',
      'قرصا لحم سماش مع الجبن الشيدر الذائب والصوص الخاص',
      'قرصا لحم بقري، جبن شيدر، مخلل، بصل، صوص سماش، خبز بريوش',
-     2200, 2500, '/demo-menu/burger-cheese.webp',
-     true, true, 1, array['best_seller','limited_offer']::text[], 2,
+     2200, null, '/demo-menu/burger-cheese.webp',
+     true, true, 1, array['best_seller']::text[], 2,
      '[]'::jsonb,
      '[{"id":"grp-c1i2-extras","name":"إضافات اختيارية","group_kind":"extra","required":false,"selection_type":"multiple","min_selection":0,"max_selection":3,"sort_order":1,"options":[
         {"id":"opt-c1i2-extra-patty","name":"قرص لحم إضافي","price_delta":600,"is_available":true,"sort_order":1},
@@ -216,7 +216,7 @@ begin
      'قطع دجاج مقرمشة حارة مع بطاطس مقلية — تكفي 3 أشخاص',
      'دجاج، توابل البيتزا الحارة، بطاطس',
      3500, null, '/demo-menu/broast-bucket.webp',
-     true, true, 5, array['limited_offer']::text[], 1,
+     true, true, 5, array[]::text[], 1,
      '[]'::jsonb,
      '[{"id":"grp-c3i1-heat","name":"درجة الحرارة","group_kind":"flavor","required":false,"selection_type":"single","min_selection":0,"max_selection":1,"sort_order":1,"options":[
         {"id":"opt-c3i1-mild","name":"عادي","price_delta":0,"is_available":true,"sort_order":1},
@@ -274,8 +274,8 @@ begin
      'بيتزا بابا روني',
      'بيتزا بالجبن وشرائح البيبروني الحار',
      'عجينة، جبن موزاريلا، بيبروني، صوص طماطم، أوريغانو',
-     2600, 3000, '/demo-menu/pizza-pepperoni.webp',
-     true, true, 6, array['limited_offer']::text[], 1,
+     2600, null, '/demo-menu/pizza-pepperoni.webp',
+     true, true, 6, array[]::text[], 1,
      '[]'::jsonb,
      '[{"id":"grp-c4i1-extras","name":"إضافات البيتزا","group_kind":"extra","required":false,"selection_type":"multiple","min_selection":0,"max_selection":3,"sort_order":1,"options":[
         {"id":"opt-c4i1-cheese","name":"جبن إضافي","price_delta":200,"is_available":true,"sort_order":1},
@@ -555,12 +555,18 @@ begin
      '[]'::jsonb, '[]'::jsonb);
 
   -- ---------------------------------------------------------------------
-  -- Keep the existing demo offer copy aligned with the refreshed menu
-  -- (demo tenant only; other tenants' offers are untouched).
+  -- Keep the existing demo offer copy aligned with the refreshed menu and
+  -- strip stale/fake promo claims (demo tenant only; other tenants untouched).
   -- ---------------------------------------------------------------------
   update public.offers
-  set description = 'برجر سماش دبل + بطاطس مقلية + موهيتو بسعر موحد'
+  set description = 'برجر سماش دبل + بطاطس مقلية + موهيتو بسعر موحد',
+      discount_text = 'سعر موحد'
   where tenant_id = v_tenant
     and title = 'كومبو الغداء الذكي';
+
+  update public.offers
+  set description = 'جرّب منصة مينوز لمنشأتك مجاناً لمدة 30 يوماً'
+  where tenant_id = v_tenant
+    and title = 'أول منيو مجاناً لمدة شهر';
 
 end $$;
