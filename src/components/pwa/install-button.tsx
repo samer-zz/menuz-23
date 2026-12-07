@@ -13,6 +13,7 @@ import {
   Info,
 } from "lucide-react";
 import { sendOrQueueAnalyticsEvent } from "@/lib/offline-store";
+import { matchesPwaRouteScope } from "@/lib/pwa-scope";
 import { cn, generateClientUuid } from "@/lib/utils";
 
 export interface BeforeInstallPromptEvent extends Event {
@@ -44,19 +45,12 @@ function isRunningStandaloneForTenant(tenantSlug?: string): {
     return { isStandalone: false, matchesCurrentTenant: false };
   }
 
-  if (!tenantSlug) {
-    return {
-      isStandalone: true,
-      matchesCurrentTenant: window.location.pathname === "/",
-    };
-  }
-
-  const normalized = `/m/${tenantSlug.trim().toLowerCase()}`;
-  const currentPath = window.location.pathname.toLowerCase();
   return {
     isStandalone: true,
-    matchesCurrentTenant:
-      currentPath === normalized || currentPath.startsWith(`${normalized}/`),
+    matchesCurrentTenant: matchesPwaRouteScope(
+      window.location.pathname,
+      tenantSlug
+    ),
   };
 }
 

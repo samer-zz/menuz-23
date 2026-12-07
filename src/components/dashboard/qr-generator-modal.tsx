@@ -5,6 +5,7 @@ import QRCode from "qrcode";
 import { Download, Copy, X, QrCode, ExternalLink } from "lucide-react";
 import { useApp } from "@/components/providers/theme-provider";
 import type { Tenant } from "@/types/database";
+import { copyTextToClipboard } from "@/lib/clipboard";
 
 function loadImg(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -183,8 +184,13 @@ export function QrGeneratorModal({
   };
 
   const copyLink = async () => {
-    await navigator.clipboard.writeText(menuUrl);
-    toast("تم نسخ رابط المنيو", "success");
+    const copied = await copyTextToClipboard(menuUrl);
+    toast(
+      copied
+        ? "تم نسخ رابط المنيو"
+        : "تعذر النسخ في هذا المتصفح، انسخ الرابط يدوياً",
+      copied ? "success" : "error"
+    );
   };
 
   return (

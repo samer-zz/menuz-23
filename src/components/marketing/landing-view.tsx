@@ -59,6 +59,7 @@ interface InteractivePreviewItem {
   startingFrom?: boolean;
   badge: string;
   optionTag?: string;
+  imageUrl: string;
 }
 
 const interactivePreviewItems: InteractivePreviewItem[] = [
@@ -70,6 +71,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     price: 1800,
     originalPrice: 2200,
     badge: "🔥 الأكثر طلباً",
+    imageUrl: "/demo-menu/burger-classic.webp",
   },
   {
     id: "mango-juice",
@@ -80,6 +82,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     startingFrom: true,
     badge: "⭐ متعدد الأحجام",
     optionTag: "اختر الحجم",
+    imageUrl: "/demo-menu/mango-juice.webp",
   },
   {
     id: "hibiscus-flavors",
@@ -89,6 +92,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     price: 600,
     badge: "🆕 متعدد النكهات",
     optionTag: "اختر النكهة",
+    imageUrl: "/demo-menu/lemon-mint.webp",
   },
   {
     id: "berry-cheesecake",
@@ -97,6 +101,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     subtitle: "طبقة جبن كريمية غنية مع صوص التوت",
     price: 1400,
     badge: "✨ مميز",
+    imageUrl: "/demo-menu/cheesecake-berries.webp",
   },
 ];
 
@@ -378,8 +383,17 @@ export function LandingView() {
                         return (
                           <div
                             key={item.id}
-                            className="rounded-2xl p-3 bg-white/[0.07] border border-white/10 hover:border-brand-orange/45 transition flex flex-col justify-between gap-2.5"
+                            className="rounded-2xl p-2.5 bg-white/[0.07] border border-white/10 hover:border-brand-orange/45 transition flex flex-col justify-between gap-2.5"
                           >
+                            <div className="relative h-20 sm:h-24 w-full overflow-hidden rounded-xl bg-white/5">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={item.imageUrl}
+                                alt={item.name}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
                             <div className="space-y-1">
                               <div className="flex items-center justify-between gap-1">
                                 <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-brand-orange/20 text-brand-amber font-bold truncate">
@@ -440,6 +454,13 @@ export function LandingView() {
                             key={item.id}
                             className="rounded-2xl px-3 py-2.5 bg-white/[0.06] border border-white/10 hover:border-brand-orange/45 transition flex items-center justify-between gap-2.5"
                           >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="h-12 w-12 shrink-0 rounded-xl object-cover"
+                            />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
                                 <span className="text-[9px] px-2 py-0.5 rounded-full bg-brand-orange/20 text-brand-amber font-bold shrink-0">

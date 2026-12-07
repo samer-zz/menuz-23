@@ -27,6 +27,9 @@ yarn-error.log*
 # Vercel
 .vercel
 
+# Private point-in-time recovery exports (never commit production/demo records)
+/recovery/
+
 # TypeScript
 *.tsbuildinfo
 next-env.d.ts

@@ -85,6 +85,7 @@ import {
   getItemPriceDisplayInfo,
   isItemEffectivelyAvailable,
 } from "@/lib/menu-variants";
+import { getMenuItemImageUrl } from "@/lib/demo-menu-images";
 import {
   buildTenantIconUrl,
   buildTenantManifestUrl,
@@ -108,6 +109,7 @@ import {
 } from "@/lib/offline-store";
 import { createClient } from "@/lib/supabase/client";
 import { resolveTenantTheme, hexWithAlpha } from "@/lib/theme-colors";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { arDictionary } from "@/lib/i18n/ar";
 
 interface PublicMenuProps {
@@ -453,7 +455,9 @@ export function PublicMenuClient({
       prewarmTenantImageCache(tenant.slug || tenant.id, [
         tenant.logo_url,
         tenant.cover_url,
-        ...items.slice(0, 36).map((i) => i.image_url),
+        ...items
+          .slice(0, 36)
+          .map((item) => getMenuItemImageUrl(item, tenant.slug)),
       ]).catch(() => {});
     } else if (!navigator.onLine && items.length === 0) {
       loadOfflineMenuSnapshot(tenant.id)
@@ -1105,7 +1109,10 @@ export function PublicMenuClient({
   );
 
   function openItemDetail(item: MenuItem) {
-    setSelectedItem(item);
+    setSelectedItem({
+      ...item,
+      image_url: getMenuItemImageUrl(item, liveTenant.slug),
+    });
     if (!isOffline) {
       fetch("/api/analytics/event", {
         method: "POST",
@@ -1149,10 +1156,15 @@ export function PublicMenuClient({
     }
   }
 
-  function copyWalletNumber(num: string) {
-    navigator.clipboard.writeText(num);
+  async function copyWalletNumber(num: string) {
+    const copied = await copyTextToClipboard(num);
+    if (!copied) {
+      toast("تعذر النسخ في هذا المتصفح، يمكنك تحديد الرقم ونسخه يدوياً", "error");
+      return;
+    }
     setCopiedAccount(num);
-    setTimeout(() => setCopiedAccount(null), 2000);
+    window.setTimeout(() => setCopiedAccount(null), 2000);
+    toast("تم نسخ رقم الحساب", "success");
   }
 
   function handleRestorePreviousOrder() {
@@ -2042,6 +2054,7 @@ export function PublicMenuClient({
             {featuredItems.map((item) => {
               const priceInfo = getItemPriceDisplayInfo(item);
               const totalQty = getItemTotalQty(item.id);
+              const imageUrl = getMenuItemImageUrl(item, liveTenant.slug);
 
               return (
                 <div
@@ -2060,10 +2073,10 @@ export function PublicMenuClient({
                   className="shrink-0 w-44 sm:w-64 cursor-pointer group rounded-2xl overflow-hidden border shadow-sm hover:shadow-xl transition-all"
                 >
                   <div className="relative h-28 sm:h-36 bg-slate-200 dark:bg-navy-900 overflow-hidden">
-                    {item.image_url ? (
+                    {imageUrl ? (
                       /* eslint-disable-next-line @next/next/no-img-element */
                       <img
-                        src={item.image_url}
+                        src={imageUrl}
                         alt={item.name}
                         loading="lazy"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
@@ -2381,6 +2394,7 @@ export function PublicMenuClient({
                 ? getPlainCartLine(item.id)
                 : null;
               const totalQty = getItemTotalQty(item.id);
+              const imageUrl = getMenuItemImageUrl(item, liveTenant.slug);
 
               return (
                 <div
@@ -2396,10 +2410,10 @@ export function PublicMenuClient({
                   )}
                 >
                   <div className="relative h-48 bg-slate-200 dark:bg-navy-900 overflow-hidden">
-                    {item.image_url ? (
+                    {imageUrl ? (
                       /* eslint-disable-next-line @next/next/no-img-element */
                       <img
-                        src={item.image_url}
+                        src={imageUrl}
                         alt={item.name}
                         loading="lazy"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
@@ -2597,6 +2611,7 @@ export function PublicMenuClient({
               const plainLine = !priceInfo.hasOptions
                 ? getPlainCartLine(item.id)
                 : null;
+              const imageUrl = getMenuItemImageUrl(item, liveTenant.slug);
 
               return (
                 <div
@@ -2612,10 +2627,10 @@ export function PublicMenuClient({
                   )}
                 >
                   <div className="w-20 h-20 rounded-xl overflow-hidden bg-slate-200 dark:bg-navy-900 shrink-0">
-                    {item.image_url ? (
+                    {imageUrl ? (
                       /* eslint-disable-next-line @next/next/no-img-element */
                       <img
-                        src={item.image_url}
+                        src={imageUrl}
                         alt={item.name}
                         loading="lazy"
                         className="w-full h-full object-cover"
