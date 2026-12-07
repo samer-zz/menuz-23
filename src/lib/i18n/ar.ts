@@ -8,6 +8,8 @@ export const arDictionary = {
     companyEn: "Samerz Smart Solutions",
     location: "اليمن - صنعاء - شارع القيادة",
     supportPhone: "776951100",
+    supportWhatsapp: "967776951100",
+    instagram: "menuz.app",
   },
   nav: {
     home: "الرئيسية",

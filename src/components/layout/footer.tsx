@@ -1,42 +1,81 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { MapPin, Phone, ArrowUpLeft, Gift } from "lucide-react";
+import {
+  ArrowUpLeft,
+  Check,
+  Copy,
+  Gift,
+  Instagram,
+  MapPin,
+  MessageCircle,
+  Phone,
+} from "lucide-react";
 import { MenuzLogo, SamerzLogo } from "@/components/ui/brand-logo";
+import { PwaInstallButton } from "@/components/pwa/install-button";
+import { useApp } from "@/components/providers/theme-provider";
+import { copyTextToClipboard } from "@/lib/clipboard";
+import { arDictionary } from "@/lib/i18n/ar";
 
 export function Footer() {
+  const { toast } = useApp();
+  const [copiedField, setCopiedField] = useState<"phone" | "location" | null>(
+    null
+  );
+
+  async function copyValue(value: string, field: "phone" | "location") {
+    const copied = await copyTextToClipboard(value);
+    if (!copied) {
+      toast("تعذر النسخ في هذا المتصفح، يمكنك تحديد النص ونسخه يدوياً", "error");
+      return;
+    }
+    setCopiedField(field);
+    window.setTimeout(() => setCopiedField(null), 1800);
+    toast(field === "phone" ? "تم نسخ رقم التواصل" : "تم نسخ العنوان", "success");
+  }
+
+  const instagram = arDictionary.brand.instagram;
+  const instagramUrl = instagram.startsWith("http")
+    ? instagram
+    : `https://instagram.com/${instagram.replace(/^@/, "")}`;
+  const whatsappUrl = `https://wa.me/${arDictionary.brand.supportWhatsapp}`;
+
   return (
-    <footer className="relative border-t border-navy-700/10 dark:border-white/10 bg-slate-100/70 dark:bg-[#030B1A] overflow-hidden">
+    <footer className="relative overflow-hidden border-t border-navy-700/10 bg-slate-100/70 dark:border-white/10 dark:bg-[#030B1A]">
       <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-brand-orange/50 to-transparent" />
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-10">
-          {/* Brand Column */}
-          <div className="md:col-span-5 space-y-5">
-            <MenuzLogo height={48} />
-            <p className="text-sm leading-relaxed text-navy-600 dark:text-slate-300 max-w-md">
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-14 lg:px-8">
+        <div className="grid grid-cols-1 gap-9 sm:grid-cols-2 lg:grid-cols-12 lg:gap-10">
+          {/* MENUZ / SAMERZ identity */}
+          <div className="space-y-5 sm:col-span-2 lg:col-span-5">
+            <MenuzLogo height={46} />
+            <p className="max-w-md text-sm leading-relaxed text-navy-600 dark:text-slate-300">
               منصة <strong className="text-brand-orange">مينوز | MENUZ</strong>{" "}
-              للمنيوهات الرقمية التفاعلية عبر رمز QR — صُممت لتمنح المطاعم
-              والكافيهات والعربات تجربة طلب ذكية وسريعة تعكس فخامة علامتها.
+              للمنيوهات الرقمية التفاعلية عبر رمز QR، من تطوير شركة سامرز
+              للحلول الذكية للمطاعم والكافيهات في اليمن.
             </p>
-            <div className="inline-flex items-center gap-3 rounded-2xl px-4 py-3 glass-card">
-              <SamerzLogo size={36} />
-              <div>
+            <div className="inline-flex max-w-full items-center gap-3 rounded-2xl px-4 py-3 glass-card">
+              <SamerzLogo size={38} />
+              <div className="min-w-0">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   فكرة وتصميم وبرمجة
                 </p>
                 <p className="text-sm font-bold text-navy-700 dark:text-white">
                   شركة سامرز للحلول الذكية
                 </p>
+                <p className="text-[10px] font-semibold tracking-wide text-brand-orange">
+                  SAMERZ SMART SOLUTIONS
+                </p>
               </div>
             </div>
           </div>
 
-          {/* Quick Links */}
-          <div className="md:col-span-3 space-y-4">
-            <h3 className="text-sm font-bold text-navy-700 dark:text-white">
+          {/* Safe, current application routes */}
+          <div className="space-y-4 lg:col-span-3">
+            <h2 className="text-sm font-bold text-navy-700 dark:text-white">
               روابط المنصة
-            </h3>
-            <ul className="space-y-2.5 text-sm text-navy-600 dark:text-slate-300">
+            </h2>
+            <ul className="grid grid-cols-1 gap-y-2.5 text-sm text-navy-600 dark:text-slate-300">
               {[
                 { href: "/", label: "الرئيسية" },
                 { href: "/m/demo", label: "تجربة المنيو التجريبي" },
@@ -44,55 +83,120 @@ export function Footer() {
                 { href: "/services", label: "الخدمات والمميزات" },
                 { href: "/faq", label: "الأسئلة الشائعة" },
                 { href: "/contact", label: "اتصل بنا واطلب الخدمة" },
-                { href: "/login", label: "بوابة الإدارة" },
-              ].map((l) => (
-                <li key={l.href}>
+                // Keep the application's existing authenticated login route; no admin bypass.
+                { href: "/login", label: "دخول الإدارة" },
+              ].map((link) => (
+                <li key={link.href}>
                   <Link
-                    href={l.href}
-                    className="inline-flex items-center gap-1.5 hover:text-brand-orange transition"
+                    href={link.href}
+                    className="inline-flex min-h-8 items-center gap-1.5 transition hover:text-brand-orange"
                   >
-                    <ArrowUpLeft className="w-3.5 h-3.5 text-brand-orange/70" />
-                    <span>{l.label}</span>
+                    <ArrowUpLeft className="h-3.5 w-3.5 shrink-0 text-brand-orange/70" />
+                    <span>{link.label}</span>
                   </Link>
                 </li>
               ))}
             </ul>
           </div>
 
-          {/* Contact */}
-          <div className="md:col-span-4 space-y-4">
-            <h3 className="text-sm font-bold text-navy-700 dark:text-white">
-              تواصل معنا
-            </h3>
-            <div className="space-y-3 text-sm text-navy-600 dark:text-slate-300">
+          {/* Real support details, copy actions and stored social handles */}
+          <div className="space-y-4 lg:col-span-4">
+            <h2 className="text-sm font-bold text-navy-700 dark:text-white">
+              معلومات وتواصل
+            </h2>
+            <div className="space-y-2.5 text-sm text-navy-600 dark:text-slate-300">
               <div className="flex items-start gap-2.5">
-                <MapPin className="w-4 h-4 text-brand-orange shrink-0 mt-1" />
-                <span>اليمن - صنعاء - شارع القيادة</span>
-              </div>
-              <a
-                href="tel:776951100"
-                className="flex items-center gap-2.5 hover:text-brand-orange transition"
-              >
-                <Phone className="w-4 h-4 text-brand-orange shrink-0" />
-                <span dir="ltr" className="font-mono font-bold">
-                  776951100
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-brand-orange" />
+                <span className="min-w-0 flex-1 leading-relaxed">
+                  {arDictionary.brand.location}
                 </span>
-              </a>
+                <button
+                  type="button"
+                  onClick={() => void copyValue(arDictionary.brand.location, "location")}
+                  className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-brand-orange transition hover:bg-brand-orange/10"
+                  aria-label="نسخ عنوان شركة سامرز"
+                  title="نسخ العنوان"
+                >
+                  {copiedField === "location" ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>نسخ</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <Phone className="h-4 w-4 shrink-0 text-brand-orange" />
+                <a
+                  href={`tel:${arDictionary.brand.supportPhone}`}
+                  dir="ltr"
+                  className="min-h-8 flex-1 font-mono font-bold hover:text-brand-orange"
+                >
+                  {arDictionary.brand.supportPhone}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void copyValue(arDictionary.brand.supportPhone, "phone")}
+                  className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-brand-orange transition hover:bg-brand-orange/10"
+                  aria-label="نسخ رقم التواصل"
+                  title="نسخ الرقم"
+                >
+                  {copiedField === "phone" ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>نسخ</span>
+                </button>
+              </div>
             </div>
-            <div className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/30">
-              <Gift className="w-4 h-4 shrink-0" />
+
+            <div className="flex flex-wrap gap-2">
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-emerald-600/20 bg-emerald-600/10 px-3 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-600/15 dark:text-emerald-300"
+                aria-label="التواصل مع MENUZ عبر واتساب"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span>واتساب الدعم</span>
+              </a>
+              {instagram && (
+                <a
+                  href={instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-pink-500/20 bg-pink-500/10 px-3 py-2 text-xs font-bold text-pink-700 transition hover:bg-pink-500/15 dark:text-pink-300"
+                  aria-label="حساب MENUZ على إنستغرام"
+                >
+                  <Instagram className="h-4 w-4" />
+                  <span>Instagram · {instagram.replace(/^@/, "")}</span>
+                </a>
+              )}
+            </div>
+
+            <PwaInstallButton
+              tenantName={arDictionary.brand.nameEn}
+              label="تثبيت تطبيق MENUZ"
+              variant="outline"
+              className="w-full justify-center sm:w-auto"
+            />
+
+            <div className="inline-flex items-center gap-2 rounded-xl border border-brand-orange/30 bg-brand-orange/10 px-3.5 py-2 text-xs font-bold text-brand-orange">
+              <Gift className="h-4 w-4 shrink-0" />
               <span>أول منيو مجاناً لمدة شهر</span>
             </div>
           </div>
         </div>
 
-        <div className="mt-12 pt-6 border-t border-navy-700/10 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+        <div className="mt-10 flex flex-col items-center justify-between gap-3 border-t border-navy-700/10 pt-5 text-center text-xs text-slate-500 dark:border-white/10 dark:text-slate-400 sm:mt-12 sm:flex-row sm:text-right">
           <p>
-            فكرة وتصميم وبرمجة شركة سامرز للحلول الذكية 776951100 - جميع الحقوق
-            محفوظة © 2027
+            شركة سامرز للحلول الذكية — جميع الحقوق محفوظة © {new Date().getFullYear()}
           </p>
           <p className="font-semibold text-brand-orange">
-            امسح.. اطلب.. واستمتع • القائمة الرقمية الذكية.. لتجربة فريدة
+            امسح.. اطلب.. واستمتع • القائمة الرقمية الذكية لتجربة فريدة
           </p>
         </div>
       </div>

@@ -59,6 +59,7 @@ interface InteractivePreviewItem {
   startingFrom?: boolean;
   badge: string;
   optionTag?: string;
+  imageUrl: string;
 }
 
 const interactivePreviewItems: InteractivePreviewItem[] = [
@@ -68,8 +69,8 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     cat: "وجبات سريعة",
     subtitle: "إضافات اختيارية: جبن شيدر • صوص ترافل",
     price: 1800,
-    originalPrice: 2200,
     badge: "🔥 الأكثر طلباً",
+    imageUrl: "/demo-menu/burger-classic.webp",
   },
   {
     id: "mango-juice",
@@ -80,6 +81,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     startingFrom: true,
     badge: "⭐ متعدد الأحجام",
     optionTag: "اختر الحجم",
+    imageUrl: "/demo-menu/mango-juice.webp",
   },
   {
     id: "hibiscus-flavors",
@@ -89,6 +91,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     price: 600,
     badge: "🆕 متعدد النكهات",
     optionTag: "اختر النكهة",
+    imageUrl: "/demo-menu/hibiscus-tea.webp",
   },
   {
     id: "berry-cheesecake",
@@ -97,6 +100,7 @@ const interactivePreviewItems: InteractivePreviewItem[] = [
     subtitle: "طبقة جبن كريمية غنية مع صوص التوت",
     price: 1400,
     badge: "✨ مميز",
+    imageUrl: "/demo-menu/cheesecake-berries.webp",
   },
 ];
 
@@ -222,7 +226,7 @@ export function LandingView() {
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   <span>شركة سامرز للحلول الذكية</span>
                   <span className="opacity-50">•</span>
-                  <span>{arDictionary.brand.nameEn} v5.1</span>
+                  <span>{arDictionary.brand.nameEn}</span>
                 </div>
 
                 <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300 text-[11px] sm:text-xs font-extrabold">
@@ -326,7 +330,7 @@ export function LandingView() {
                         <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-brand-orange animate-pulse" />
                       </span>
                       <span className="px-2.5 py-1 rounded-full text-[10px] sm:text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        معاينة تفاعلية • v5.1
+                        معاينة تفاعلية
                       </span>
                     </div>
                   </div>
@@ -378,8 +382,17 @@ export function LandingView() {
                         return (
                           <div
                             key={item.id}
-                            className="rounded-2xl p-3 bg-white/[0.07] border border-white/10 hover:border-brand-orange/45 transition flex flex-col justify-between gap-2.5"
+                            className="rounded-2xl p-2.5 bg-white/[0.07] border border-white/10 hover:border-brand-orange/45 transition flex flex-col justify-between gap-2.5"
                           >
+                            <div className="relative h-20 sm:h-24 w-full overflow-hidden rounded-xl bg-white/5">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={item.imageUrl}
+                                alt={item.name}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
                             <div className="space-y-1">
                               <div className="flex items-center justify-between gap-1">
                                 <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-brand-orange/20 text-brand-amber font-bold truncate">
@@ -440,6 +453,13 @@ export function LandingView() {
                             key={item.id}
                             className="rounded-2xl px-3 py-2.5 bg-white/[0.06] border border-white/10 hover:border-brand-orange/45 transition flex items-center justify-between gap-2.5"
                           >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="h-12 w-12 shrink-0 rounded-xl object-cover"
+                            />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
                                 <span className="text-[9px] px-2 py-0.5 rounded-full bg-brand-orange/20 text-brand-amber font-bold shrink-0">
@@ -563,7 +583,7 @@ export function LandingView() {
       <section className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8">
         <div className="max-w-7xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-9 sm:mb-14 space-y-2.5">
-            <span className="text-xs font-extrabold tracking-wider text-brand-orange uppercase">
+            <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/25">
               لماذا مينوز | MENUZ؟
             </span>
             <h2 className="text-2xl sm:text-4xl font-extrabold leading-tight">
@@ -586,7 +606,7 @@ export function LandingView() {
                   viewport={{ once: true, amount: 0.15 }}
                   custom={idx}
                   variants={fadeUp}
-                  className="group rounded-2xl p-5 sm:p-6 glass-panel hover:border-brand-orange/50 transition-all duration-300"
+                  className="group rounded-2xl p-5 sm:p-6 glass-panel menuz-fold-pattern hover:border-brand-orange/50 transition-all duration-300"
                 >
                   <div className="flex items-start sm:block gap-3.5">
                     <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-brand-orange/12 border border-brand-orange/25 flex items-center justify-center sm:mb-4 shrink-0 group-hover:scale-105 transition-transform">
@@ -612,7 +632,7 @@ export function LandingView() {
       <section className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8 bg-slate-100/70 dark:bg-navy-900/40 border-y border-navy-700/10 dark:border-white/5">
         <div className="max-w-7xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-9 sm:mb-14 space-y-2.5">
-            <span className="text-xs font-extrabold text-brand-orange">
+            <span className="inline-flex items-center px-4 py-1.5 rounded-full text-xs font-bold bg-brand-orange/15 text-brand-orange border border-brand-orange/25">
               بسيط وسريع
             </span>
             <h2 className="text-2xl sm:text-4xl font-extrabold">

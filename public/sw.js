@@ -1,4 +1,4 @@
-const CACHE_VERSION = "menuz-v5.1.1";
+const CACHE_VERSION = "menuz-v6.0.0";
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const TENANT_HTML_CACHE = `${CACHE_VERSION}-tenant-pages`;
 const SHARED_IMAGE_CACHE = `${CACHE_VERSION}-shared-images`;
