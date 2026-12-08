@@ -17,6 +17,10 @@ const DEMO_IMAGE_BY_ITEM_ID: Readonly<Record<string, string>> = {
   "f146b18e-daab-4909-a044-321ebbb08958": "/demo-menu/brownie.webp",
   "fa1d89fa-8f72-46a9-8e82-f48caaf4653d": "/demo-menu/pizza-arugula.webp",
   "fb6726b5-27e5-420b-aade-2e4f1e890efe": "/demo-menu/ramen-noodles.webp",
+  "1e000000-0000-4000-8000-000000000039": "/demo-menu/soft-drink-cola.webp",
+  "1e000000-0000-4000-8000-000000000040": "/demo-menu/energy-drink.webp",
+  "1e000000-0000-4000-8000-000000000041": "/demo-menu/kunafa.webp",
+  "1e000000-0000-4000-8000-000000000042": "/demo-menu/chocolate-cake.webp",
 };
 
 export function getMenuItemImageUrl(
