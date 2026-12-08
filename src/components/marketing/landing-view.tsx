@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Navbar } from "@/components/layout/navbar";
 import { Footer } from "@/components/layout/footer";
+import { PwaInstallButton } from "@/components/pwa/install-button";
 import {
   MenuzLogo,
   MenuzMonogram,
@@ -283,6 +284,13 @@ export function LandingView() {
                   <Gift className="w-4 h-4 text-brand-orange shrink-0" />
                   <span>احصل على شهر مجاني لمطعمك</span>
                 </Link>
+
+                <PwaInstallButton
+                  tenantName="مينوز | MENUZ"
+                  variant="outline"
+                  label="ثبّت تطبيق مينوز"
+                  className="justify-center px-6 py-3.5 sm:py-4 text-sm sm:text-base font-bold"
+                />
               </div>
 
               {/* Quick Scannable Trust Chips */}
